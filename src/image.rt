@@ -1,0 +1,21 @@
+//! A decoded image, as contracts see it: `twin.Image`.
+
+use core::marker::Model;
+
+ghost { use Rattle.qoi.specs.Qoi as twin };
+
+/// RGBA pixels, 4 bytes each, row by row from the top left. `channels` and `colorspace` are labels that a
+/// QOI file carries, and don't change the pixels.
+#[derive(Drop)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+    pub colorspace: u8,
+    pub pixels: Vec<u8>,
+}
+
+impl Model for Image {
+    ghost Value = { twin.Image };
+    ghost Image = { λ width height channels colorspace pixels. twin.image width height channels colorspace pixels };
+}

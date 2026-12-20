@@ -1,0 +1,30 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.qoi.crate.given use reference-decode-given
+from Rattle.qoi.specs.Qoi use byte, empty_index, header_ok, height, pixels, start, width
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub reference-decode {𝓁} : reference-decode-given {𝓁, _}
+reference-decode = record {
+  loop-left = λ now.
+      (now.width ≡ width now.file.now)
+      × (now.height ≡ height now.file.now)
+      × (now.channels ≡ byte now.file.now 12)
+      × (now.colorspace ≡ byte now.file.now 13)
+      × (header_ok now.file.now ≡ true)
+      × (pixels now.left now.out now.prev now.index now.run now.input.now
+          ≡ pixels (now.width * now.height) [] start empty_index 0 (drop 14 now.file.now));
+  loop-left-measure = λ now. now.left;
+}

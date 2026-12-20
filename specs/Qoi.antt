@@ -1,0 +1,191 @@
+-- The QOI image format: what a file decodes to.
+--
+-- Source: the format description at the top of `qoi.h` (https://github.com/phoboslab/qoi), which matches
+-- https://qoiformat.org/qoi-specification.pdf. Decoding follows `qoi.h`'s decoder step by step, except that
+-- this spec is strict: a run that goes past the last pixel, a missing end marker, and bytes after the end
+-- marker all make the file malformed.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌
+from native.List use drop, get_or, replicate, set
+
+-- ---- reading from the front of the input
+
+-- What a function that reads from `input: &mut &[u8]` gives: its result and what it left of the input.
+infix 60 ◌leaving◌
+unfoldable pub ◌leaving◌ : {A : Type 0} → Option A → List ℕ → Option (A × List ℕ)
+None leaving rest = None
+Some x leaving rest = Some (x, rest)
+
+-- ---- pixels
+
+-- Red, green, blue and alpha, each a byte.
+abbrev pub Pixel : Type 0
+Pixel = ℕ × ℕ × ℕ × ℕ
+
+-- The decoder's previous pixel before the first one.
+abbrev pub start : Pixel
+start = (0, 0, 0, 255)
+
+abbrev pub blank : Pixel
+blank = (0, 0, 0, 0)
+
+-- The running index of 64 pixels starts all zero.
+abbrev pub empty_index : List Pixel
+empty_index = replicate 64 blank
+
+-- index_position = (r * 3 + g * 5 + b * 7 + a * 11) % 64
+abbrev pub hash : Pixel → ℕ
+hash p = (p.0 * 3 + p.1 * 5 + p.2 * 7 + p.3 * 11) % 64
+
+-- ---- chunks
+
+-- QOI_OP_DIFF, 0b01rrggbb: each of r, g, b changes by its 2 bits minus 2, wrapping mod 256.
+-- Adding 254 is subtracting 2, mod 256.
+abbrev pub diff : Pixel → ℕ → Pixel
+diff p b =
+    ( (p.0 + b / 16 % 4 + 254) % 256
+    , (p.1 + b / 4 % 4 + 254) % 256
+    , (p.2 + b % 4 + 254) % 256
+    , p.3 )
+
+-- QOI_OP_LUMA, 0b10gggggg then 0brrrrbbbb: green changes by g - 32, red by g - 32 + r - 8, blue by
+-- g - 32 + b - 8, wrapping mod 256. Adding 224 is subtracting 32, and adding 216 is subtracting 40.
+abbrev pub luma : Pixel → ℕ → ℕ → Pixel
+luma p b1 b2 =
+    ( (p.0 + b1 % 64 + b2 / 16 + 216) % 256
+    , (p.1 + b1 % 64 + 224) % 256
+    , (p.2 + b1 % 64 + b2 % 16 + 216) % 256
+    , p.3 )
+
+-- A chunk gives a pixel and how many more times to repeat it.
+
+-- QOI_OP_RGB, after its tag: the alpha stays.
+unfoldable pub rgb : Pixel → List ℕ → Option ((Pixel × ℕ) × List ℕ)
+rgb p [] = None
+rgb p (r ∷ []) = None
+rgb p (r ∷ g ∷ []) = None
+rgb p (r ∷ g ∷ b ∷ rest) = Some (((r, g, b, p.3), 0), rest)
+
+-- QOI_OP_RGBA, after its tag.
+unfoldable pub rgba : List ℕ → Option ((Pixel × ℕ) × List ℕ)
+rgba [] = None
+rgba (r ∷ []) = None
+rgba (r ∷ g ∷ []) = None
+rgba (r ∷ g ∷ b ∷ []) = None
+rgba (r ∷ g ∷ b ∷ a ∷ rest) = Some (((r, g, b, a), 0), rest)
+
+-- QOI_OP_LUMA, after its first byte b1.
+unfoldable pub luma_op : Pixel → ℕ → List ℕ → Option ((Pixel × ℕ) × List ℕ)
+luma_op p b1 [] = None
+luma_op p b1 (b2 ∷ rest) = Some ((luma p b1 b2, 0), rest)
+
+-- One chunk whose first byte is b. The 8-bit tags come before the 2-bit ones.
+-- QOI_OP_INDEX is 0b00iiiiii, QOI_OP_DIFF 0b01......, QOI_OP_LUMA 0b10......, and QOI_OP_RUN 0b11rrrrrr,
+-- which repeats the previous pixel 1 + r times.
+abbrev pub op : Pixel → List Pixel → ℕ → List ℕ → Option ((Pixel × ℕ) × List ℕ)
+op p index b rest =
+    cond (eqb b 254) (rgb p rest)
+    (cond (eqb b 255) (rgba rest)
+    (cond (ltb b 64) (Some ((get_or index b blank, 0), rest))
+    (cond (ltb b 128) (Some ((diff p b, 0), rest))
+    (cond (ltb b 192) (luma_op p b rest)
+    (Some ((p, b - 192), rest))))))
+
+unfoldable pub chunk : Pixel → List Pixel → List ℕ → Option ((Pixel × ℕ) × List ℕ)
+chunk p index [] = None
+chunk p index (b ∷ rest) = op p index b rest
+
+-- ---- the pixel loop
+
+-- The decoder's state between pixels: the previous pixel, the index, and how many more times the
+-- previous pixel repeats.
+abbrev pub State : Type 0
+State = Pixel × List Pixel × ℕ
+
+-- One pixel. A pending run repeats the previous pixel. Otherwise a chunk gives the pixel, which goes into
+-- the index at its hash.
+abbrev pub after : Option ((Pixel × ℕ) × List ℕ) → List Pixel → Option (State × List ℕ)
+after None index = None
+after (Some found) index = Some ((found.0.0, set index (hash found.0.0) found.0.0, found.0.1), found.1)
+
+unfoldable pub step : Pixel → List Pixel → ℕ → List ℕ → Option (State × List ℕ)
+step p index (suc run) input = Some ((p, index, run), input)
+step p index zero input = after (chunk p index input) index
+
+-- The pixel's 4 bytes.
+abbrev pub bytes : Pixel → List ℕ
+bytes p = [ p.0, p.1, p.2, p.3 ]
+
+-- What to do after a step: stop if it failed, or go on from the state that it gives.
+abbrev pub then_more : {X : Type 0} → Option (State × List ℕ) → (State → List ℕ → Option X) → Option X
+then_more None more = None
+then_more (Some next) more = more next.0 next.1
+
+-- `left` more pixels, appended to `out`: what is written, the run that is still pending, and the input that
+-- is left.
+unfoldable pub pixels :
+    (left : ℕ) → (out : List ℕ) → Pixel → List Pixel → ℕ → List ℕ → Option ((List ℕ × ℕ) × List ℕ)
+pixels zero out p index run input = Some ((out, run), input)
+pixels (suc left) out p index run input =
+    then_more (step p index run input) (λ s rest. pixels left (out ++ bytes s.0) s.0 s.1 s.2 rest)
+
+-- ---- the file
+
+-- The byte at i, or 0 past the end.
+abbrev pub byte : List ℕ → ℕ → ℕ
+byte file i = get_or file i 0
+
+-- A big-endian u32 at i.
+abbrev pub be32 : List ℕ → ℕ → ℕ
+be32 file i = byte file i * 16777216 + byte file (i + 1) * 65536 + byte file (i + 2) * 256 + byte file (i + 3)
+
+abbrev pub width : List ℕ → ℕ
+width file = be32 file 4
+
+abbrev pub height : List ℕ → ℕ
+height file = be32 file 8
+
+-- `qoi.h`'s size check: neither side is 0, and height < 400,000,000 / width.
+abbrev pub fits : ℕ → ℕ → Bool
+fits w h = ltb 0 w && ltb 0 h && ltb h (400000000 / w)
+
+-- 14 bytes: "qoif", width, height, channels (3 or 4), colorspace (0 or 1).
+abbrev pub header_ok : List ℕ → Bool
+header_ok file =
+    leb 14 (length file)
+    && eqb (byte file 0) 113 && eqb (byte file 1) 111 && eqb (byte file 2) 105 && eqb (byte file 3) 102
+    && fits (width file) (height file)
+    && (eqb (byte file 12) 3 || eqb (byte file 12) 4)
+    && leb (byte file 13) 1
+
+-- The end marker, 7 zeros and a 1, is all that is left.
+abbrev pub is_end : List ℕ → Bool
+is_end rest =
+    eqb (length rest) 8
+    && eqb (byte rest 0) 0 && eqb (byte rest 1) 0 && eqb (byte rest 2) 0 && eqb (byte rest 3) 0
+    && eqb (byte rest 4) 0 && eqb (byte rest 5) 0 && eqb (byte rest 6) 0 && eqb (byte rest 7) 1
+
+-- A decoded image. The pixels are RGBA, 4 bytes each, row by row from the top left. `channels` and
+-- `colorspace` are only labels: they don't change decoding.
+abbrev pub Image : Type 0
+Image = record { width : ℕ; height : ℕ; channels : ℕ; colorspace : ℕ; pixels : List ℕ }
+
+abbrev pub image : (w h c s : ℕ) → List ℕ → Image
+image w h c s px = record { width = w; height = h; channels = c; colorspace = s; pixels = px }
+
+-- After the last pixel, no run may be pending, and only the end marker may follow.
+abbrev pub finish : (w h c s : ℕ) → Option ((List ℕ × ℕ) × List ℕ) → Option Image
+finish w h c s None = None
+finish w h c s (Some found) =
+    cond (eqb found.0.1 0 && is_end found.1) (Some (image w h c s found.0.0)) None
+
+-- What a file decodes to, or `None` if it is malformed.
+unfoldable pub decode : List ℕ → Option Image
+decode file =
+    cond (header_ok file)
+      (finish (width file) (height file) (byte file 12) (byte file 13)
+        (pixels (width file * height file) [] start empty_index 0 (drop 14 file)))
+      None

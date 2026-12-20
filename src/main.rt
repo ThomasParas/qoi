@@ -1,0 +1,94 @@
+//! A verified decoder and encoder for the QOI image format.
+//!
+//! `reference::decode` is the slow decoder that defines the format, proved equal to its AnTT twin in
+//! `specs/Qoi.antt`. `main` runs hand-made test files through it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod image;
+mod reference;
+
+use image::Image;
+
+/// A QOI file: a header that starts with `q`, then `chunks`, then the end marker.
+#[partial]
+#[unconfined]
+fn file(q: u8, w: u8, h: u8, channels: u8, colorspace: u8, chunks: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    for &b in &[q, 111, 105, 102, 0, 0, 0, w, 0, 0, 0, h, channels, colorspace] {
+        v.push(b);
+    }
+    for &b in chunks {
+        v.push(b);
+    }
+    for &b in &[0u8, 0, 0, 0, 0, 0, 0, 1] {
+        v.push(b);
+    }
+    v
+}
+
+/// Whether two byte lists are equal.
+#[partial]
+fn equal(a: &[u8], b: &[u8]) -> bool {
+    let mut a = a;
+    let mut b = b;
+    loop {
+        let [x, ra @ ..] = a else {
+            return b.len() == 0;
+        };
+        let [y, rb @ ..] = b else {
+            return false;
+        };
+        if *x != *y {
+            return false;
+        }
+        a = ra;
+        b = rb;
+    }
+}
+
+/// Whether the decoder gave exactly `want`, or rejected the file if `want` is empty.
+#[partial]
+fn same(got: Option<Image>, want: &[u8]) -> bool {
+    match got {
+        None => want.len() == 0,
+        Some(image) => equal(&image.pixels, want),
+    }
+}
+
+#[partial]
+#[unconfined]
+fn check(name: &str, bytes: &[u8], want: &[u8]) {
+    let ok = same(reference::decode(bytes), want);
+    println!("{} {}", if ok { "PASS" } else { "FAIL" }, name);
+}
+
+/// Hand-made files that cover each kind of chunk and each way to be malformed. An empty `want` means
+/// the file must be rejected.
+#[partial]
+#[unconfined]
+fn main() {
+    let none: &[u8] = &[];
+    check("rgb", &file(113, 1, 1, 4, 0, &[254, 10, 20, 30]), &[10, 20, 30, 255]);
+    check("rgba", &file(113, 1, 1, 4, 0, &[255, 1, 2, 3, 4]), &[1, 2, 3, 4]);
+    check("run of 2 from the start pixel", &file(113, 2, 1, 4, 0, &[193]), &[0, 0, 0, 255, 0, 0, 0, 255]);
+    check("index", &file(113, 3, 1, 4, 0, &[255, 1, 2, 3, 4, 254, 9, 9, 9, 14]), &[1, 2, 3, 4, 9, 9, 9, 4, 1, 2, 3, 4]);
+    check("diff +1 0 -2", &file(113, 1, 1, 4, 0, &[120]), &[1, 0, 254, 255]);
+    check("diff wraps below 0", &file(113, 1, 1, 4, 0, &[64]), &[254, 254, 254, 255]);
+    check("luma", &file(113, 1, 1, 4, 0, &[165, 90]), &[2, 5, 7, 255]);
+    check("2x2 mixed", &file(113, 2, 2, 4, 0, &[254, 100, 100, 100, 194]), &[100, 100, 100, 255, 100, 100, 100, 255, 100, 100, 100, 255, 100, 100, 100, 255]);
+    check("run past the last pixel", &file(113, 1, 1, 4, 0, &[193]), none);
+    check("truncated rgb", &file(113, 1, 1, 4, 0, &[254, 1]), none);
+    check("too few pixels", &file(113, 2, 1, 4, 0, &[254, 1, 2, 3]), none);
+    check("zero width", &file(113, 0, 1, 4, 0, &[]), none);
+    let mut extra = file(113, 1, 1, 4, 0, &[254, 1, 2, 3]);
+    extra.push(0);
+    check("byte after the end marker", &extra, none);
+    check("bad magic", &file(112, 1, 1, 4, 0, &[254, 1, 2, 3]), none);
+    check("5 channels", &file(113, 1, 1, 5, 0, &[254, 1, 2, 3]), none);
+    check("3 channels", &file(113, 1, 1, 3, 0, &[254, 1, 2, 3]), &[1, 2, 3, 255]);
+    check("colorspace 2", &file(113, 1, 1, 4, 2, &[254, 1, 2, 3]), none);
+    check("no end marker", &[113, 111, 105, 102, 0, 0, 0, 1, 0, 0, 0, 1, 4, 0, 254, 1, 2, 3], none);
+    println!("done");
+}

@@ -1,0 +1,157 @@
+-- The goals of `src/reference.rt`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Reference {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.qoi.crate.needs {𝓁} as needs
+from Rattle.qoi.crate.proofs.Spec use
+    advance, chunk-empty, chunk-op, decode-bad-end, decode-bad-header, decode-bad-run, decode-fail, decode-ok, failed,
+    gave, luma-full, luma-short, op-diff, op-index, op-luma, op-rgb, op-rgba, op-run, picked, pushed4, read, rgb-full,
+    rgb-short, rgba-full, rgba-short, step-chunk, step-fail, step-run, take1, take2, take4, take5
+from Rattle.qoi.specs.Qoi use Pixel, blank, step, ◌leaving◌
+from RattleGenerated.Prelude use Some, ◌≡◌
+from std.Logic use inl, inr
+from std.Path use refl, sym, ◌∙◌
+
+-- ---- chunk
+
+pub reference-chunk-returns-else-len-ge1 : needs.reference-chunk-returns-else-len-ge1-goal
+unfolding ◌leaving◌
+reference-chunk-returns-else-len-ge1 known = sym (chunk-empty _ _ _ known.if-len-ge1.is)
+
+-- Each other exit of `chunk` starts with the first byte, b, and the rest, m.
+
+pub reference-chunk-returns-else-len-ge3 : needs.reference-chunk-returns-else-len-ge3-goal
+unfolding ◌leaving◌
+reference-chunk-returns-else-len-ge3 known =
+    let top = take1 _ _ _ known.element-input.starts (picked known.args.input.old.now known.middle-rest.result.now 1 known.middle-rest.ensures.rest) in
+    sym (chunk-op known.args.p known.args.index.now _ _ _ top
+      ∙ op-rgb known.args.p known.args.index.now _ _ known.if-b-eq254.is
+      ∙ rgb-short known.args.p _ known.if-len-ge3.is)
+
+pub reference-chunk-returns-then-b-eq254 : needs.reference-chunk-returns-then-b-eq254-goal
+unfolding ◌leaving◌
+reference-chunk-returns-then-b-eq254 known =
+    let whole = take4 _ _ _ _ _ _ _ known.element-input.starts (picked known.args.input.old.now known.middle-rest.result.now 1 known.middle-rest.ensures.rest)
+        known.element-input-2.starts known.element-input-3.starts known.element-input-4.starts
+        (picked known.middle-rest.result.now known.middle-rest-then-len-ge3.result.now 3 known.middle-rest-then-len-ge3.ensures.rest) in
+    rw known.end-input
+      (sym (chunk-op known.args.p known.args.index.now _ _ _ whole
+        ∙ op-rgb known.args.p known.args.index.now _ _ known.if-b-eq254.is
+        ∙ rgb-full known.args.p _ _ _ _))
+
+pub reference-chunk-returns-else-len-ge4 : needs.reference-chunk-returns-else-len-ge4-goal
+unfolding ◌leaving◌
+reference-chunk-returns-else-len-ge4 known =
+    let top = take1 _ _ _ known.element-input.starts (picked known.args.input.old.now known.middle-rest.result.now 1 known.middle-rest.ensures.rest) in
+    sym (chunk-op known.args.p known.args.index.now _ _ _ top
+      ∙ op-rgba known.args.p known.args.index.now _ _ known.if-b-eq255.is
+      ∙ rgba-short _ known.if-len-ge4.is)
+
+pub reference-chunk-returns-then-b-eq255 : needs.reference-chunk-returns-then-b-eq255-goal
+unfolding ◌leaving◌
+reference-chunk-returns-then-b-eq255 known =
+    let whole = take5 _ _ _ _ _ _ _ _ known.element-input.starts (picked known.args.input.old.now known.middle-rest.result.now 1 known.middle-rest.ensures.rest)
+        known.element-input-2.starts known.element-input-3.starts known.element-input-4.starts
+        known.element-input-5.starts (picked known.middle-rest.result.now known.middle-rest-then-len-ge4.result.now 4 known.middle-rest-then-len-ge4.ensures.rest) in
+    rw known.end-input
+      (sym (chunk-op known.args.p known.args.index.now _ _ _ whole
+        ∙ op-rgba known.args.p known.args.index.now _ _ known.if-b-eq255.is
+        ∙ rgba-full _ _ _ _ _))
+
+pub reference-chunk-returns-then-b-lt64 : needs.reference-chunk-returns-then-b-lt64-goal
+unfolding ◌leaving◌
+reference-chunk-returns-then-b-lt64 known =
+    let top = take1 _ _ _ known.element-input.starts (picked known.args.input.old.now known.middle-rest.result.now 1 known.middle-rest.ensures.rest) in
+    let entry = read known.args.index.now known.element-input.value blank known.element-index.is in
+    rw (known.end-input, ← entry)
+      (sym (chunk-op known.args.p known.args.index.now _ _ _ top
+        ∙ op-index known.args.p known.args.index.now _ _ known.if-b-lt64.is))
+
+pub reference-chunk-returns-then-b-lt128 : needs.reference-chunk-returns-then-b-lt128-goal
+unfolding ◌leaving◌
+reference-chunk-returns-then-b-lt128 known =
+    let top = take1 _ _ _ known.element-input.starts (picked known.args.input.old.now known.middle-rest.result.now 1 known.middle-rest.ensures.rest) in
+    rw (known.end-input, known.diff.ensures.value)
+      (sym (chunk-op known.args.p known.args.index.now _ _ _ top
+        ∙ op-diff known.args.p known.args.index.now _ _ known.if-b-lt64.is known.if-b-lt128.is))
+
+pub reference-chunk-returns-else-len-ge1-2 : needs.reference-chunk-returns-else-len-ge1-2-goal
+unfolding ◌leaving◌
+reference-chunk-returns-else-len-ge1-2 known =
+    let top = take1 _ _ _ known.element-input.starts (picked known.args.input.old.now known.middle-rest.result.now 1 known.middle-rest.ensures.rest) in
+    sym (chunk-op known.args.p known.args.index.now _ _ _ top
+      ∙ op-luma known.args.p known.args.index.now _ _ known.if-b-lt128.is known.if-b-lt192.is
+      ∙ luma-short known.args.p _ _ known.if-len-ge1-then-b-lt192.is)
+
+pub reference-chunk-returns-then-b-lt192 : needs.reference-chunk-returns-then-b-lt192-goal
+unfolding ◌leaving◌
+reference-chunk-returns-then-b-lt192 known =
+    let whole = take2 _ _ _ _ _ known.element-input.starts (picked known.args.input.old.now known.middle-rest.result.now 1 known.middle-rest.ensures.rest)
+        known.element-input-2.starts (picked known.middle-rest.result.now known.middle-rest-then-len-ge1.result.now 1 known.middle-rest-then-len-ge1.ensures.rest) in
+    rw (known.end-input, known.luma.ensures.value)
+      (sym (chunk-op known.args.p known.args.index.now _ _ _ whole
+        ∙ op-luma known.args.p known.args.index.now _ _ known.if-b-lt128.is known.if-b-lt192.is
+        ∙ luma-full known.args.p _ _ _))
+
+pub reference-chunk-returns : needs.reference-chunk-returns-goal
+unfolding ◌leaving◌
+reference-chunk-returns known =
+    let top = take1 _ _ _ known.element-input.starts (picked known.args.input.old.now known.middle-rest.result.now 1 known.middle-rest.ensures.rest) in
+    rw known.end-input
+      (sym (chunk-op known.args.p known.args.index.now _ _ _ top
+        ∙ op-run known.args.p known.args.index.now _ _ known.if-b-lt192.is known.if-b-eq254.is known.if-b-eq255.is))
+
+-- ---- decode
+
+pub reference-decode-returns-then-not-header_ok : needs.reference-decode-returns-then-not-header_ok-goal
+reference-decode-returns-then-not-header_ok known =
+    sym (decode-bad-header _ (sym known.header_ok.ensures.is ∙ known.if-not-header_ok.is))
+
+pub reference-decode-returns-in_err-p : needs.reference-decode-returns-in_err-p-goal
+reference-decode-returns-in_err-p known =
+    let inv = known.loop-left.invariant in
+    let c = failed known.chunk-p.ensures.value known.in_err-p.is in
+    let st = step-fail _ _ _ _ known.if-run-gt0.is c in
+    sym (decode-fail _ _ _ _ _ _ _ _ _ known.loop-left-test.is inv.4 inv.0 inv.1 st inv.5)
+
+pub reference-decode-loop-left-preserved : needs.reference-decode-loop-left-preserved-goal
+reference-decode-loop-left-preserved known =
+    let inv = known.loop-left.invariant in
+    let next : Pixel =
+        (known.if-run-gt0.prev-field-0, known.if-run-gt0.prev-field-1, known.if-run-gt0.prev-field-2,
+         known.if-run-gt0.prev-field-3) in
+    let st : step known.loop-left.prev known.loop-left.index known.loop-left.run known.loop-left.input.now
+        ≡ Some ((next, known.if-run-gt0.index, known.if-run-gt0.run), known.if-run-gt0.input.now) =
+      elim known.if-run-gt0.branch [
+        | inl way ↦
+            rw (way.prev-field-0-is, way.prev-field-1-is, way.prev-field-2-is, way.prev-field-3-is,
+                way.index-is, way.run-is, way.run.is, way.input-is)
+              (step-run _ _ _ _ way.if-run-gt0.is)
+        | inr way ↦
+            let c = gave way.chunk-p.ensures.value way.in_ok-p.is in
+            rw (way.prev-field-0-is, way.prev-field-1-is, way.prev-field-2-is, way.prev-field-3-is,
+                way.index-is, way.hash.ensures.value, way.run-is, way.input-is)
+              (step-chunk _ _ _ _ _ _ way.if-run-gt0.is c)
+      ] in
+    let o = pushed4 _ _ _ _ _ _ _ _ _
+        known.push.ensures.value known.push-2.ensures.value known.push-3.ensures.value known.push-4.ensures.value in
+    (inv.0, inv.1, inv.2, inv.3, inv.4,
+     advance _ _ _ _ _ _ _ _ _ _ _ _ known.loop-left-test.is known.left-2.is st o inv.5)
+
+pub reference-decode-returns-then-not-is_end : needs.reference-decode-returns-then-not-is_end-goal
+reference-decode-returns-then-not-is_end known =
+    let inv = known.loop-left.invariant in
+    elim known.after-if-run-ne0-2.branch [
+      | inl way ↦
+          sym (decode-bad-run _ _ _ _ _ _ _ _ _ known.loop-left-test.is inv.4 inv.0 inv.1 inv.5 way.if-run-ne0.is)
+      | inr way ↦
+          sym (decode-bad-end _ _ _ _ _ _ _ _ _ known.loop-left-test.is inv.4 inv.0 inv.1 inv.5
+            (sym way.is_end.ensures.value ∙ way.if-not-is_end.is))
+    ]
+
+pub reference-decode-returns : needs.reference-decode-returns-goal
+reference-decode-returns known =
+    let inv = known.loop-left.invariant in
+    let made = decode-ok _ _ _ _ _ _ _ _ _ known.loop-left-test.is inv.4 inv.0 inv.1 inv.5 known.if-run-ne0.is
+        (sym known.is_end.ensures.value ∙ known.if-not-is_end.is) in
+    rw (inv.0, inv.1, inv.2, inv.3) (sym made)

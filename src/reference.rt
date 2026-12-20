@@ -1,0 +1,162 @@
+//! The reference decoder: one chunk at a time, with no tricks. Each function's contract ties it to the
+//! function of the same name in `specs/Qoi.antt`.
+
+use crate::image::Image;
+
+ghost { use Rattle.qoi.specs.Qoi as twin };
+ghost { from Rattle.qoi.specs.Qoi use ◌leaving◌ };
+
+/// (r * 3 + g * 5 + b * 7 + a * 11) % 64
+fn hash(p: (u8, u8, u8, u8)) -> usize
+    ensures { result ≡ twin.hash p }
+{
+    (p.0 as usize * 3 + p.1 as usize * 5 + p.2 as usize * 7 + p.3 as usize * 11) % 64
+}
+
+/// QOI_OP_DIFF: each of r, g and b changes by its 2 bits minus 2, mod 256.
+fn diff(p: (u8, u8, u8, u8), b: u8) -> (u8, u8, u8, u8)
+    ensures { result ≡ twin.diff p b }
+{
+    let d = b as u32;
+    (
+        ((p.0 as u32 + d / 16 % 4 + 254) % 256) as u8,
+        ((p.1 as u32 + d / 4 % 4 + 254) % 256) as u8,
+        ((p.2 as u32 + d % 4 + 254) % 256) as u8,
+        p.3,
+    )
+}
+
+/// QOI_OP_LUMA: green changes by g - 32, red and blue by that and their own 4 bits minus 8, mod 256.
+fn luma(p: (u8, u8, u8, u8), b1: u8, b2: u8) -> (u8, u8, u8, u8)
+    ensures { result ≡ twin.luma p b1 b2 }
+{
+    let (g, d) = (b1 as u32 % 64, b2 as u32);
+    (
+        ((p.0 as u32 + g + d / 16 + 216) % 256) as u8,
+        ((p.1 as u32 + g + 224) % 256) as u8,
+        ((p.2 as u32 + g + d % 16 + 216) % 256) as u8,
+        p.3,
+    )
+}
+
+/// One chunk: a pixel, and how many more times it repeats.
+fn chunk(p: (u8, u8, u8, u8), index: &[(u8, u8, u8, u8); 64], input: &mut &[u8]) -> Option<((u8, u8, u8, u8), u8)>
+    ensures { result leaving input.new.now ≡ twin.chunk p index.now input.old.now }
+{
+    let [first, rest @ ..] = *input else {
+        return None;
+    };
+    let b = *first;
+    *input = rest;
+    if b == 254 {
+        let [r, g, bl, rest @ ..] = *input else {
+            return None;
+        };
+        *input = rest;
+        return Some(((*r, *g, *bl, p.3), 0));
+    }
+    if b == 255 {
+        let [r, g, bl, a, rest @ ..] = *input else {
+            return None;
+        };
+        *input = rest;
+        return Some(((*r, *g, *bl, *a), 0));
+    }
+    if b < 64 {
+        return Some((index[b as usize], 0));
+    }
+    if b < 128 {
+        return Some((diff(p, b), 0));
+    }
+    if b < 192 {
+        let [b2, rest @ ..] = *input else {
+            return None;
+        };
+        *input = rest;
+        return Some((luma(p, b, *b2), 0));
+    }
+    Some((p, b - 192))
+}
+
+/// The magic bytes, the size check, and the two labels.
+fn header_ok(file: &[u8]) -> bool
+    ensures is { result ≡ twin.header_ok file.now }
+    ensures long { result ≡ true → 14 ≤ length file.now }
+{
+    file.len() >= 14
+        && file[0] == 113
+        && file[1] == 111
+        && file[2] == 105
+        && file[3] == 102
+        && fits(be32(file, 4), be32(file, 8))
+        && (file[12] == 3 || file[12] == 4)
+        && file[13] <= 1
+}
+
+/// A big-endian u32 at i.
+fn be32(file: &[u8], i: usize) -> u32
+    requires { i + 4 ≤ length file.now }
+    ensures { result ≡ twin.be32 file.now i }
+{
+    file[i] as u32 * 16777216 + file[i + 1] as u32 * 65536 + file[i + 2] as u32 * 256 + file[i + 3] as u32
+}
+
+/// `qoi.h`'s size check.
+fn fits(w: u32, h: u32) -> bool
+    ensures { result ≡ twin.fits w h }
+{
+    w > 0 && h > 0 && h < 400_000_000 / w
+}
+
+/// Exactly the end marker: 7 zeros and a 1.
+fn is_end(rest: &[u8]) -> bool
+    ensures { result ≡ twin.is_end rest.now }
+{
+    rest.len() == 8
+        && rest[0] == 0
+        && rest[1] == 0
+        && rest[2] == 0
+        && rest[3] == 0
+        && rest[4] == 0
+        && rest[5] == 0
+        && rest[6] == 0
+        && rest[7] == 1
+}
+
+/// What a QOI file decodes to, or `None` if it is malformed.
+pub fn decode(file: &[u8]) -> Option<Image>
+    ensures { result ≡ twin.decode file.now }
+{
+    if !header_ok(file) {
+        return None;
+    }
+    let width = be32(file, 4);
+    let height = be32(file, 8);
+    let channels = file[12];
+    let colorspace = file[13];
+    let mut input = &file[14..];
+    let mut out = Vec::new();
+    let mut prev = (0u8, 0u8, 0u8, 255u8);
+    let mut index = [(0u8, 0u8, 0u8, 0u8); 64];
+    let mut run = 0u8;
+    let mut left = width as usize * height as usize;
+    while left > 0 {
+        if run > 0 {
+            run -= 1;
+        } else {
+            let (p, r) = chunk(prev, &index, &mut input)?;
+            prev = p;
+            run = r;
+            index[hash(prev)] = prev;
+        }
+        out.push(prev.0);
+        out.push(prev.1);
+        out.push(prev.2);
+        out.push(prev.3);
+        left -= 1;
+    }
+    if run != 0 || !is_end(input) {
+        return None;
+    }
+    Some(Image { width, height, channels, colorspace, pixels: out })
+}

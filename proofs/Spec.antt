@@ -1,0 +1,269 @@
+-- Facts about the spec, `specs/Qoi.antt`, that the goals of `src/` use.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.qoi.specs.Qoi use
+    Pixel, State, after, blank, byte, bytes, chunk, decode, diff, empty_index, finish, hash, header_ok, height,
+    image, is_end, luma, luma_op, op, pixels, rgb, rgba, start, step, then_more, width, ◌leaving◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, eqb, false, true, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌
+from native.List use drop, get_elem?, get_or, length, set
+from std.List use append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- ---- a call that reads from `input: &mut &[u8]`, and its `?`
+
+mod _ {A : Type 0} {result : Option A} {rest : List ℕ} {d : Option (A × List ℕ)} where
+  unfolding ◌leaving◌
+
+  pub gave : {x : A} → result leaving rest ≡ d → result ≡ Some x → d ≡ Some (x, rest)
+  gave call is = sym call ∙ ap (λ r. r leaving rest) is
+
+  pub failed : result leaving rest ≡ d → result ≡ None → d ≡ None
+  failed call is = sym call ∙ ap (λ r. r leaving rest) is
+
+-- What a slice pattern `[x, rest @ ..]` gives, put together: the front of a list.
+pub picked : (s r : List ℕ) (f : ℕ)
+    → (let last = drop (length s - 0) s in drop f s ≡ cond (eqb 0 0) r (r ++ last))
+    → drop f s ≡ r
+picked s r f h = grind_qf (h)
+
+pub take1 : (old m : List ℕ) (b : ℕ) → old ≡ b ∷ drop 1 old → drop 1 old ≡ m → old ≡ b ∷ m
+take1 old m b s0 d0 = s0 ∙ ap (λ (l : List ℕ). b ∷ l) d0
+
+pub take2 : (old m new : List ℕ) (b x : ℕ)
+    → old ≡ b ∷ drop 1 old → drop 1 old ≡ m
+    → m ≡ x ∷ drop 1 m → drop 1 m ≡ new
+    → old ≡ b ∷ x ∷ new
+take2 old m new b x s0 d0 s1 d1 =
+    s0 ∙ ap (λ (l : List ℕ). b ∷ l) (d0 ∙ s1 ∙ ap (λ (l : List ℕ). x ∷ l) d1)
+
+pub take4 : (old m new : List ℕ) (b x y z : ℕ)
+    → old ≡ b ∷ drop 1 old → drop 1 old ≡ m
+    → m ≡ x ∷ drop 1 m → drop 1 m ≡ y ∷ drop 2 m → drop 2 m ≡ z ∷ drop 3 m → drop 3 m ≡ new
+    → old ≡ b ∷ x ∷ y ∷ z ∷ new
+take4 old m new b x y z s0 d0 s1 s2 s3 d1 =
+    s0 ∙ ap (λ (l : List ℕ). b ∷ l)
+      (d0 ∙ s1 ∙ ap (λ (l : List ℕ). x ∷ l) (s2 ∙ ap (λ (l : List ℕ). y ∷ l) (s3 ∙ ap (λ (l : List ℕ). z ∷ l) d1)))
+
+pub take5 : (old m new : List ℕ) (b x y z w : ℕ)
+    → old ≡ b ∷ drop 1 old → drop 1 old ≡ m
+    → m ≡ x ∷ drop 1 m → drop 1 m ≡ y ∷ drop 2 m → drop 2 m ≡ z ∷ drop 3 m → drop 3 m ≡ w ∷ drop 4 m
+    → drop 4 m ≡ new
+    → old ≡ b ∷ x ∷ y ∷ z ∷ w ∷ new
+take5 old m new b x y z w s0 d0 s1 s2 s3 s4 d1 =
+    s0 ∙ ap (λ (l : List ℕ). b ∷ l)
+      (d0 ∙ s1 ∙ ap (λ (l : List ℕ). x ∷ l)
+        (s2 ∙ ap (λ (l : List ℕ). y ∷ l) (s3 ∙ ap (λ (l : List ℕ). z ∷ l) (s4 ∙ ap (λ (l : List ℕ). w ∷ l) d1))))
+
+-- An index read.
+pub read : {A : Type 0} (xs : List A) (i : ℕ) (d : A) {x : A} → get_elem? xs i ≡ Some x → get_or xs i d ≡ x
+read [] _ _ is = absurd cc
+read (_ ∷ _) zero _ is = cc
+read (_ ∷ xs) (suc i) d is = read xs i d is
+
+-- ---- one chunk
+
+pub chunk-empty : (p : Pixel) (index : List Pixel) (old : List ℕ) → length old < 1 → chunk p index old ≡ None
+unfolding chunk
+chunk-empty p index [] _ = refl
+chunk-empty p index (x ∷ xs) lt = absurd omega
+
+pub rgb-short : (p : Pixel) (m : List ℕ) → length m < 3 → rgb p m ≡ None
+unfolding rgb
+rgb-short p [] _ = refl
+rgb-short p (r ∷ []) _ = refl
+rgb-short p (r ∷ g ∷ []) _ = refl
+rgb-short p (r ∷ g ∷ b ∷ rest) lt = absurd omega
+
+pub rgba-short : (m : List ℕ) → length m < 4 → rgba m ≡ None
+unfolding rgba
+rgba-short [] _ = refl
+rgba-short (r ∷ []) _ = refl
+rgba-short (r ∷ g ∷ []) _ = refl
+rgba-short (r ∷ g ∷ b ∷ []) _ = refl
+rgba-short (r ∷ g ∷ b ∷ a ∷ rest) lt = absurd omega
+
+pub luma-short : (p : Pixel) (b1 : ℕ) (m : List ℕ) → length m < 1 → luma_op p b1 m ≡ None
+unfolding luma_op
+luma-short p b1 [] _ = refl
+luma-short p b1 (x ∷ xs) lt = absurd omega
+
+-- After its first byte, a chunk is `op`.
+pub chunk-op : (p : Pixel) (index : List Pixel) (old m : List ℕ) (b : ℕ) → old ≡ b ∷ m → chunk p index old ≡ op p index b m
+unfolding chunk
+chunk-op p index old m b e = rw e
+
+pub op-rgb : (p : Pixel) (index : List Pixel) (b : ℕ) (m : List ℕ) → b ≡ 254 → op p index b m ≡ rgb p m
+op-rgb p index b m hb = first_of (rw hb, grind_qf (hb), grind (hb))
+
+pub op-rgba : (p : Pixel) (index : List Pixel) (b : ℕ) (m : List ℕ) → b ≡ 255 → op p index b m ≡ rgba m
+op-rgba p index b m hb = first_of (rw hb, grind_qf (hb), grind (hb))
+
+pub op-index : (p : Pixel) (index : List Pixel) (b : ℕ) (m : List ℕ)
+    → b < 64 → op p index b m ≡ Some ((get_or index b blank, 0), m)
+op-index p index b m lt = grind (lt)
+
+pub op-diff : (p : Pixel) (index : List Pixel) (b : ℕ) (m : List ℕ)
+    → 64 ≤ b → b < 128 → op p index b m ≡ Some ((diff p b, 0), m)
+op-diff p index b m lo hi = grind (lo, hi)
+
+pub op-luma : (p : Pixel) (index : List Pixel) (b : ℕ) (m : List ℕ)
+    → 128 ≤ b → b < 192 → op p index b m ≡ luma_op p b m
+op-luma p index b m lo hi = grind (lo, hi)
+
+pub op-run : (p : Pixel) (index : List Pixel) (b : ℕ) (m : List ℕ)
+    → 192 ≤ b → b ≢ 254 → b ≢ 255 → op p index b m ≡ Some ((p, b - 192), m)
+op-run p index b m lo n254 n255 = grind (lo, n254, n255)
+
+pub rgb-full : (p : Pixel) (r g b : ℕ) (rest : List ℕ) → rgb p (r ∷ g ∷ b ∷ rest) ≡ Some (((r, g, b, p.3), 0), rest)
+unfolding rgb
+rgb-full p r g b rest = refl
+
+pub rgba-full : (r g b a : ℕ) (rest : List ℕ) → rgba (r ∷ g ∷ b ∷ a ∷ rest) ≡ Some (((r, g, b, a), 0), rest)
+unfolding rgba
+rgba-full r g b a rest = refl
+
+pub luma-full : (p : Pixel) (b1 b2 : ℕ) (rest : List ℕ) → luma_op p b1 (b2 ∷ rest) ≡ Some ((luma p b1 b2, 0), rest)
+unfolding luma_op
+luma-full p b1 b2 rest = refl
+
+-- ---- one step of the pixel loop
+
+pub step-run : (p : Pixel) (index : List Pixel) (run : ℕ) (input : List ℕ)
+    → 0 < run → step p index run input ≡ Some ((p, index, run - 1), input)
+unfolding step
+step-run p index zero input lt = absurd omega
+step-run p index (suc r) input lt = let e : r ≡ suc r - 1 = omega in rw (← e)
+
+pub step-chunk : (p : Pixel) (index : List Pixel) (run : ℕ) (input : List ℕ) (found : Pixel × ℕ) (rest : List ℕ)
+    → run ≤ 0
+    → chunk p index input ≡ Some (found, rest)
+    → step p index run input ≡ Some ((found.0, set index (hash found.0) found.0, found.1), rest)
+unfolding step
+step-chunk p index zero input found rest _ c = ap (λ o. after o index) c
+step-chunk p index (suc r) input found rest le _ = absurd omega
+
+pub step-fail : (p : Pixel) (index : List Pixel) (run : ℕ) (input : List ℕ)
+    → run ≤ 0 → chunk p index input ≡ None → step p index run input ≡ None
+unfolding step
+step-fail p index zero input _ c = ap (λ o. after o index) c
+step-fail p index (suc r) input le _ = absurd omega
+
+-- ---- the pixel loop
+
+pub pixels-step :
+    (l : ℕ) (out : List ℕ) (p : Pixel) (index : List Pixel) (run : ℕ) (input : List ℕ) (next : State × List ℕ)
+    → step p index run input ≡ Some next
+    → pixels (suc l) out p index run input ≡ pixels l (out ++ bytes next.0.0) next.0.0 next.0.1 next.0.2 next.1
+unfolding pixels
+pixels-step l out p index run input next st =
+    ap (λ o. then_more o (λ s rest. pixels l (out ++ bytes s.0) s.0 s.1 s.2 rest)) st
+
+pub pixels-fail :
+    (l : ℕ) (out : List ℕ) (p : Pixel) (index : List Pixel) (run : ℕ) (input : List ℕ)
+    → step p index run input ≡ None
+    → pixels (suc l) out p index run input ≡ None
+unfolding pixels
+pixels-fail l out p index run input st =
+    ap (λ o. then_more o (λ s rest. pixels l (out ++ bytes s.0) s.0 s.1 s.2 rest)) st
+
+-- One pass of the decoder's loop keeps its invariant.
+pub advance :
+    {T : Option ((List ℕ × ℕ) × List ℕ)}
+    (left left' : ℕ) (out out' : List ℕ) (p p' : Pixel) (index index' : List Pixel) (run run' : ℕ)
+    (input input' : List ℕ)
+    → 0 < left
+    → left' ≡ left - 1
+    → step p index run input ≡ Some ((p', index', run'), input')
+    → out' ≡ out ++ bytes p'
+    → pixels left out p index run input ≡ T
+    → pixels left' out' p' index' run' input' ≡ T
+advance zero left' out out' p p' index index' run run' input input' lt _ _ _ _ = absurd omega
+advance (suc l) left' out out' p p' index index' run run' input input' _ e st o inv =
+    let back : left' ≡ l = omega in
+    rw (back, o) (sym (pixels-step l out p index run input ((p', index', run'), input') st) ∙ inv)
+
+-- Four pushes are the pixel's bytes.
+pub pushed4 : (out b1 b2 b3 b4 : List ℕ) (a b c d : ℕ)
+    → b1 ≡ out ++ [ a ] → b2 ≡ b1 ++ [ b ] → b3 ≡ b2 ++ [ c ] → b4 ≡ b3 ++ [ d ]
+    → b4 ≡ out ++ [ a, b, c, d ]
+pushed4 out b1 b2 b3 b4 a b c d e1 e2 e3 e4 =
+    first_of (simp (e4, e3, e2, e1, append_assoc), grind (e1, e2, e3, e4, append_assoc))
+
+-- ---- the file
+
+pub decode-bad-header : (file : List ℕ) → header_ok file ≡ false → decode file ≡ None
+unfolding decode
+decode-bad-header file bad = first_of (rw bad, grind_qf (bad))
+
+-- Once the pixel loop has no pixels left, the file decodes to what `finish` makes of the loop's state.
+pub decode-end :
+    (file out rest : List ℕ) (p : Pixel) (index : List Pixel) (run w h left : ℕ)
+    → left ≤ 0
+    → header_ok file ≡ true
+    → w ≡ width file
+    → h ≡ height file
+    → pixels left out p index run rest ≡ pixels (w * h) [] start empty_index 0 (drop 14 file)
+    → decode file ≡ finish (width file) (height file) (byte file 12) (byte file 13) (Some ((out, run), rest))
+unfolding decode pixels
+decode-end file out rest p index run w h zero _ ok wis his same = rw (ok, ← wis, ← his, ← same)
+decode-end file out rest p index run w h (suc l) le _ _ _ _ = absurd omega
+
+-- If a step fails, so does the file.
+pub decode-fail :
+    (file out rest : List ℕ) (p : Pixel) (index : List Pixel) (run w h left : ℕ)
+    → 0 < left
+    → header_ok file ≡ true
+    → w ≡ width file
+    → h ≡ height file
+    → step p index run rest ≡ None
+    → pixels left out p index run rest ≡ pixels (w * h) [] start empty_index 0 (drop 14 file)
+    → decode file ≡ None
+unfolding decode
+decode-fail file out rest p index run w h zero lt _ _ _ _ _ = absurd omega
+decode-fail file out rest p index run w h (suc l) _ ok wis his st same =
+    let none = pixels-fail l out p index run rest st in
+    rw (ok, ← wis, ← his, ← same, none)
+
+pub finish-ok :
+    (w h c s run : ℕ) (out rest : List ℕ)
+    → run ≡ 0 → is_end rest ≡ true → finish w h c s (Some ((out, run), rest)) ≡ Some (image w h c s out)
+finish-ok w h c s run out rest r e = first_of (rw (r, e), grind (r, e))
+
+pub finish-bad-run :
+    (w h c s run : ℕ) (out rest : List ℕ) → run ≢ 0 → finish w h c s (Some ((out, run), rest)) ≡ None
+finish-bad-run w h c s run out rest ne = grind (ne)
+
+pub finish-bad-end :
+    (w h c s run : ℕ) (out rest : List ℕ) → is_end rest ≡ false → finish w h c s (Some ((out, run), rest)) ≡ None
+finish-bad-end w h c s run out rest e = first_of (rw e, grind (e))
+
+-- The ends of `decode`, with the loop's state as the code has it.
+pub decode-ok :
+    (file out rest : List ℕ) (p : Pixel) (index : List Pixel) (run w h left : ℕ)
+    → left ≤ 0 → header_ok file ≡ true → w ≡ width file → h ≡ height file
+    → pixels left out p index run rest ≡ pixels (w * h) [] start empty_index 0 (drop 14 file)
+    → run ≡ 0 → is_end rest ≡ true
+    → decode file ≡ Some (image (width file) (height file) (byte file 12) (byte file 13) out)
+decode-ok file out rest p index run w h left le ok wis his same r e =
+    decode-end file out rest p index run w h left le ok wis his same
+    ∙ finish-ok (width file) (height file) (byte file 12) (byte file 13) run out rest r e
+
+pub decode-bad-run :
+    (file out rest : List ℕ) (p : Pixel) (index : List Pixel) (run w h left : ℕ)
+    → left ≤ 0 → header_ok file ≡ true → w ≡ width file → h ≡ height file
+    → pixels left out p index run rest ≡ pixels (w * h) [] start empty_index 0 (drop 14 file)
+    → run ≢ 0
+    → decode file ≡ None
+decode-bad-run file out rest p index run w h left le ok wis his same ne =
+    decode-end file out rest p index run w h left le ok wis his same
+    ∙ finish-bad-run (width file) (height file) (byte file 12) (byte file 13) run out rest ne
+
+pub decode-bad-end :
+    (file out rest : List ℕ) (p : Pixel) (index : List Pixel) (run w h left : ℕ)
+    → left ≤ 0 → header_ok file ≡ true → w ≡ width file → h ≡ height file
+    → pixels left out p index run rest ≡ pixels (w * h) [] start empty_index 0 (drop 14 file)
+    → is_end rest ≡ false
+    → decode file ≡ None
+decode-bad-end file out rest p index run w h left le ok wis his same e =
+    decode-end file out rest p index run w h left le ok wis his same
+    ∙ finish-bad-end (width file) (height file) (byte file 12) (byte file 13) run out rest e
