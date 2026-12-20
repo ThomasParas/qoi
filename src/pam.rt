@@ -1,0 +1,206 @@
+//! PAM, the plainest image format there is: a short text header, then the pixel bytes as they are.
+//! The command-line tool converts between it and QOI. This part is glue and isn't proved: it may
+//! reject a file or panic, but it has to be memory-safe like all Rattle code. The proved
+//! encoder checks the image that it gets.
+//!
+//! A PAM file looks like `P7\nWIDTH 2\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n`
+//! followed by width × height × depth bytes.
+
+use crate::image::Image;
+
+/// Appends `n` in decimal.
+#[partial]
+fn decimal(out: &mut Vec<u8>, n: u32) {
+    let mut digits = Vec::new();
+    let mut n = n;
+    loop {
+        digits.push((n % 10) as u8 + 48);
+        n = n / 10;
+        if n == 0 {
+            break;
+        }
+    }
+    loop {
+        let Some(d) = digits.pop() else {
+            break;
+        };
+        out.push(d);
+    }
+}
+
+#[partial]
+fn text(out: &mut Vec<u8>, s: &str) {
+    for &b in s.as_bytes() {
+        out.push(b);
+    }
+}
+
+/// The PAM file for an image: RGB if it says it has 3 channels, otherwise RGBA.
+#[partial]
+pub fn write(image: &Image) -> Vec<u8> {
+    let rgb = image.channels == 3;
+    let mut out = Vec::new();
+    text(&mut out, "P7\nWIDTH ");
+    decimal(&mut out, image.width);
+    text(&mut out, "\nHEIGHT ");
+    decimal(&mut out, image.height);
+    if rgb {
+        text(&mut out, "\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n");
+    } else {
+        text(&mut out, "\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n");
+    }
+    let mut rest: &[u8] = &image.pixels;
+    loop {
+        let [r, g, b, a, tail @ ..] = rest else {
+            break;
+        };
+        out.push(*r);
+        out.push(*g);
+        out.push(*b);
+        if !rgb {
+            out.push(*a);
+        }
+        rest = tail;
+    }
+    out
+}
+
+/// Skips spaces, line ends and `#` comments.
+#[partial]
+fn skip(bytes: &[u8]) -> &[u8] {
+    let mut rest = bytes;
+    let mut comment = false;
+    loop {
+        let [c, tail @ ..] = rest else {
+            return rest;
+        };
+        if *c == 10 {
+            comment = false;
+        } else if *c == 35 {
+            comment = true;
+        } else if !comment && *c != 32 && *c != 9 && *c != 13 {
+            return rest;
+        }
+        rest = tail;
+    }
+}
+
+/// Skips one word.
+#[partial]
+fn word(bytes: &[u8]) -> &[u8] {
+    let mut rest = bytes;
+    loop {
+        let [c, tail @ ..] = rest else {
+            return rest;
+        };
+        if *c == 10 || *c == 32 || *c == 9 || *c == 13 {
+            return rest;
+        }
+        rest = tail;
+    }
+}
+
+/// A decimal number below 1,000,000,000, after spaces, and what follows it.
+#[partial]
+fn number(bytes: &[u8]) -> Option<(u32, &[u8])> {
+    let mut rest = skip(bytes);
+    let mut n: u32 = 0;
+    let mut any = false;
+    loop {
+        let [c, tail @ ..] = rest else {
+            break;
+        };
+        if *c < 48 || *c > 57 {
+            break;
+        }
+        if n > 99999999 {
+            return None;
+        }
+        n = n * 10 + (*c - 48) as u32;
+        any = true;
+        rest = tail;
+    }
+    if !any {
+        return None;
+    }
+    Some((n, rest))
+}
+
+/// The image in a PAM file with depth 3 or 4 and maxval 255. The pixels come out as RGBA, as QOI
+/// wants them; the encoder checks that there are width × height of them.
+#[partial]
+pub fn read(file: &[u8]) -> Option<Image> {
+    let Some(mut rest) = file.strip_prefix("P7\n".as_bytes()) else {
+        return None;
+    };
+    let mut width: u32 = 0;
+    let mut height: u32 = 0;
+    let mut depth: u32 = 0;
+    let mut maxval: u32 = 0;
+    loop {
+        rest = skip(rest);
+        if let Some(after) = rest.strip_prefix("ENDHDR\n".as_bytes()) {
+            rest = after;
+            break;
+        } else if let Some(after) = rest.strip_prefix("WIDTH".as_bytes()) {
+            let Some((n, more)) = number(after) else {
+                return None;
+            };
+            width = n;
+            rest = more;
+        } else if let Some(after) = rest.strip_prefix("HEIGHT".as_bytes()) {
+            let Some((n, more)) = number(after) else {
+                return None;
+            };
+            height = n;
+            rest = more;
+        } else if let Some(after) = rest.strip_prefix("DEPTH".as_bytes()) {
+            let Some((n, more)) = number(after) else {
+                return None;
+            };
+            depth = n;
+            rest = more;
+        } else if let Some(after) = rest.strip_prefix("MAXVAL".as_bytes()) {
+            let Some((n, more)) = number(after) else {
+                return None;
+            };
+            maxval = n;
+            rest = more;
+        } else if let Some(after) = rest.strip_prefix("TUPLTYPE".as_bytes()) {
+            rest = word(skip(after));
+        } else {
+            return None;
+        }
+    }
+    if maxval != 255 || (depth != 3 && depth != 4) {
+        return None;
+    }
+    let mut pixels = Vec::new();
+    if depth == 3 {
+        loop {
+            let [r, g, b, tail @ ..] = rest else {
+                break;
+            };
+            pixels.push(*r);
+            pixels.push(*g);
+            pixels.push(*b);
+            pixels.push(255);
+            rest = tail;
+        }
+    } else {
+        loop {
+            let [r, g, b, a, tail @ ..] = rest else {
+                break;
+            };
+            pixels.push(*r);
+            pixels.push(*g);
+            pixels.push(*b);
+            pixels.push(*a);
+            rest = tail;
+        }
+    }
+    if rest.len() != 0 {
+        return None;
+    }
+    Some(Image { width, height, channels: depth as u8, colorspace: 0, pixels })
+}

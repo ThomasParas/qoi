@@ -1,7 +1,14 @@
 //! A verified decoder and encoder for the QOI image format.
 //!
 //! `reference::decode` is the slow decoder that defines the format, proved equal to its AnTT twin in
-//! `specs/Qoi.antt`. `main` runs hand-made test files through it.
+//! `specs/Qoi.antt`. `fast::decode` is proved to give the same results, and `encode::encode` to write
+//! files that decode back to the image.
+//!
+//! With no arguments, `main` runs the hand-made tests. Otherwise it is a command-line tool:
+//!
+//! - `qoi decode IN.qoi OUT.pam` and `qoi encode IN.pam OUT.qoi` convert between QOI and PAM;
+//! - `qoi time IN.qoi` times both decoders and the encoder on a file;
+//! - `qoi bench` times the decoders on two made-up 2048 × 2048 images.
 
 #![targets("x86_64-linux")]
 #![total]
@@ -9,10 +16,13 @@
 mod encode;
 mod fast;
 mod image;
+mod pam;
 mod reference;
 
 use image::Image;
 use std::env;
+use std::fs;
+use std::process;
 use std::time::Instant;
 
 /// A QOI file: a header that starts with `q`, then `chunks`, then the end marker.
@@ -174,14 +184,158 @@ fn bench(name: &str, img: Image) {
     }
 }
 
+/// Whether a command-line argument is `word`.
+#[partial]
+fn is(arg: &String, word: &str) -> bool {
+    equal(arg.as_str().as_bytes(), word.as_bytes())
+}
+
+/// Stops the program with a message and exit status 1.
+#[partial]
+#[unconfined]
+fn fail(message: &str) {
+    println!("qoi: {}", message);
+    process::exit(1);
+}
+
+#[partial]
+#[unconfined]
+fn input(path: &String) -> Vec<u8> {
+    match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            fail("cannot read the input file");
+            Vec::new()
+        }
+    }
+}
+
+#[partial]
+#[unconfined]
+fn output(path: &String, bytes: Vec<u8>) {
+    if fs::write(path, bytes).is_err() {
+        fail("cannot write the output file");
+    }
+}
+
+/// `qoi decode IN.qoi OUT.pam`, with the fast decoder.
+#[partial]
+#[unconfined]
+fn to_pam(from: &String, to: &String) {
+    let bytes = input(from);
+    let Some(image) = fast::decode(&bytes) else {
+        fail("not a valid QOI file");
+        return;
+    };
+    println!("{}: {} x {}, {} channels", from, image.width, image.height, image.channels);
+    output(to, pam::write(&image));
+}
+
+/// `qoi encode IN.pam OUT.qoi`.
+#[partial]
+#[unconfined]
+fn to_qoi(from: &String, to: &String) {
+    let bytes = input(from);
+    let Some(image) = pam::read(&bytes) else {
+        fail("not a PAM file with depth 3 or 4 and maxval 255");
+        return;
+    };
+    let Some(file) = encode::encode(&image) else {
+        fail("the image is empty, too large, or has the wrong number of pixel bytes");
+        return;
+    };
+    println!("{}: {} x {}, {} bytes", to, image.width, image.height, file.len());
+    output(to, file);
+}
+
+/// `qoi time IN.qoi`: the best of 10 runs of each decoder and of the encoder, and whether encoding
+/// the image again gives back the same bytes.
+#[partial]
+#[unconfined]
+fn time(path: &String) {
+    let bytes = input(path);
+    let Some(image) = fast::decode(&bytes) else {
+        fail("not a valid QOI file");
+        return;
+    };
+    let mut slow = u128::MAX;
+    let mut quick = u128::MAX;
+    let mut write = u128::MAX;
+    let mut same_bytes = false;
+    let mut agree = true;
+    for _ in 0..10 {
+        let t = Instant::now();
+        let a = reference::decode(&bytes);
+        let n = t.elapsed().as_nanos();
+        if n < slow {
+            slow = n;
+        }
+        let t = Instant::now();
+        let b = fast::decode(&bytes);
+        let n = t.elapsed().as_nanos();
+        if n < quick {
+            quick = n;
+        }
+        if !same(a, &image.pixels) || !same(b, &image.pixels) {
+            agree = false;
+        }
+        let t = Instant::now();
+        let again = encode::encode(&image);
+        let n = t.elapsed().as_nanos();
+        if n < write {
+            write = n;
+        }
+        same_bytes = match again {
+            None => false,
+            Some(file) => equal(&file, &bytes),
+        };
+    }
+    println!(
+        "{} {} {} {} {} {} {} {} {}",
+        path, image.width, image.height, bytes.len(), slow, quick, write,
+        if agree { "agree" } else { "DISAGREE" },
+        if same_bytes { "same-bytes" } else { "other-bytes" }
+    );
+}
+
+#[partial]
+#[unconfined]
+fn run(command: &String) {
+    let a = env::args().nth(2);
+    let b = env::args().nth(3);
+    if is(command, "bench") {
+        bench("photo 2048x2048", photo(2048, 2048));
+        bench("blocks 2048x2048", blocks(2048, 2048));
+    } else if is(command, "decode") {
+        let (Some(a), Some(b)) = (a, b) else {
+            fail("usage: qoi decode IN.qoi OUT.pam");
+            return;
+        };
+        to_pam(&a, &b);
+    } else if is(command, "encode") {
+        let (Some(a), Some(b)) = (a, b) else {
+            fail("usage: qoi encode IN.pam OUT.qoi");
+            return;
+        };
+        to_qoi(&a, &b);
+    } else if is(command, "time") {
+        let Some(a) = a else {
+            fail("usage: qoi time IN.qoi");
+            return;
+        };
+        time(&a);
+    } else {
+        fail("commands: decode IN.qoi OUT.pam | encode IN.pam OUT.qoi | time IN.qoi | bench");
+    }
+}
+
 /// Hand-made files that cover each kind of chunk and each way to be malformed. An empty `want` means
 /// the file must be rejected.
 #[partial]
 #[unconfined]
 fn main() {
-    if env::args().nth(1).is_some() {
-        bench("photo 2048x2048", photo(2048, 2048));
-        bench("blocks 2048x2048", blocks(2048, 2048));
+    if let Some(command) = env::args().nth(1) {
+        run(&command);
         return;
     }
     let none: &[u8] = &[];

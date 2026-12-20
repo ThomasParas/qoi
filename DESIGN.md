@@ -117,3 +117,10 @@ The order is your choice: B and C are independent, because both are proved again
 - The fast decoder appends to a `Vec` whose room is reserved once, reads the file by position, and fills runs in one inner loop. A zero-filled buffer written by index was measured first and was no faster, or slower, so it was dropped. Packing pixels into `u32` was not tried.
 - It has the same contract as the reference decoder (`result ≡ twin.decode file.now`). The lemmas are in `proofs/FastSpec.antt`, and the 14 hand-answered goals are in `proofs/Fast.antt`.
 - On 2048 × 2048 test images it is about 1.15 times as fast as the reference on a photo-like image, and about 3.4 times on flat blocks.
+
+## As built (milestone D, 2026-12-20)
+
+- `qoi decode IN.qoi OUT.pam`, `qoi encode IN.pam OUT.qoi` and `qoi time IN.qoi` are in `src/main.rt`, and PAM is in `src/pam.rt`. This glue is `#[partial]` and has no contract.
+- `tools/compare.c` runs `qoi.h`, downloaded to `../qoi-upstream`, on the official test images in `../qoi-images`. Neither folder is in the repository.
+- On all 8 official images, decoding matches `qoi.h` and encoding reproduces the official file byte for byte, `edgecase.qoi` included. `qoi.h`'s own encoder doesn't reproduce `edgecase.qoi`.
+- On real RGB photos the fast decoder is up to 15% slower than the reference one. Its advantage is on runs.
