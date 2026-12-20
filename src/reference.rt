@@ -14,7 +14,7 @@ pub fn hash(p: (u8, u8, u8, u8)) -> usize
 }
 
 /// QOI_OP_DIFF: each of r, g and b changes by its 2 bits minus 2, mod 256.
-fn diff(p: (u8, u8, u8, u8), b: u8) -> (u8, u8, u8, u8)
+pub fn diff(p: (u8, u8, u8, u8), b: u8) -> (u8, u8, u8, u8)
     ensures { result ≡ twin.diff p b }
 {
     let d = b as u32;
@@ -27,7 +27,7 @@ fn diff(p: (u8, u8, u8, u8), b: u8) -> (u8, u8, u8, u8)
 }
 
 /// QOI_OP_LUMA: green changes by g - 32, red and blue by that and their own 4 bits minus 8, mod 256.
-fn luma(p: (u8, u8, u8, u8), b1: u8, b2: u8) -> (u8, u8, u8, u8)
+pub fn luma(p: (u8, u8, u8, u8), b1: u8, b2: u8) -> (u8, u8, u8, u8)
     ensures { result ≡ twin.luma p b1 b2 }
 {
     let (g, d) = (b1 as u32 % 64, b2 as u32);
@@ -79,7 +79,7 @@ fn chunk(p: (u8, u8, u8, u8), index: &[(u8, u8, u8, u8); 64], input: &mut &[u8])
 }
 
 /// The magic bytes, the size check, and the two labels.
-fn header_ok(file: &[u8]) -> bool
+pub fn header_ok(file: &[u8]) -> bool
     ensures is { result ≡ twin.header_ok file.now }
     ensures long { result ≡ true → 14 ≤ length file.now }
 {
@@ -94,7 +94,7 @@ fn header_ok(file: &[u8]) -> bool
 }
 
 /// A big-endian u32 at i.
-fn be32(file: &[u8], i: usize) -> u32
+pub fn be32(file: &[u8], i: usize) -> u32
     requires { i + 4 ≤ length file.now }
     ensures { result ≡ twin.be32 file.now i }
 {
@@ -110,7 +110,7 @@ pub fn fits(w: u32, h: u32) -> bool
 }
 
 /// Exactly the end marker: 7 zeros and a 1.
-fn is_end(rest: &[u8]) -> bool
+pub fn is_end(rest: &[u8]) -> bool
     ensures { result ≡ twin.is_end rest.now }
 {
     rest.len() == 8

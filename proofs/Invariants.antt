@@ -1,8 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.qoi.crate.given use encode-encode-given, reference-decode-given
-from Rattle.qoi.specs.Encode use Progress, valid
+from Rattle.qoi.crate.given use encode-encode-given, fast-decode-given, fast-fill-given, reference-decode-given
+from Rattle.qoi.specs.Encode use Progress, copies, valid
 from Rattle.qoi.specs.Qoi use byte, empty_index, header_ok, height, pixels, start, width
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -38,4 +38,29 @@ encode-encode = record {
       × (now.run < 62)
       × Progress now.image.now now.out now.remaining.now now.done now.run now.prev now.index;
   scan-measure = λ now. length now.remaining;
+}
+
+abbrev pub fast-fill {𝓁} : fast-fill-given {𝓁, _}
+fast-fill = record {
+  loop-k = λ now. (now.out.old ≡ now.args.out.old ++ copies now.k now.p) × (now.k ≤ now.count);
+  loop-k-measure = λ now. now.count - now.k;
+}
+
+-- As in `reference-decode`, but the pixels left are counted from the output's length, and the input is the
+-- file from position `i`.
+abbrev pub fast-decode {𝓁} : fast-decode-given {𝓁, _}
+fast-decode = record {
+  pixels = λ now.
+      (now.width ≡ width now.file.now)
+      × (now.height ≡ height now.file.now)
+      × (now.channels ≡ byte now.file.now 12)
+      × (now.colorspace ≡ byte now.file.now 13)
+      × (header_ok now.file.now ≡ true)
+      × (now.total ≡ 4 * (now.width * now.height))
+      × (length now.out ≤ now.total)
+      × ((now.total - length now.out) % 4 ≡ 0)
+      × (now.i ≤ length now.file.now)
+      × (pixels ((now.total - length now.out) / 4) now.out now.p now.index 0 (drop now.i now.file.now)
+          ≡ pixels (now.width * now.height) [] start empty_index 0 (drop 14 now.file.now));
+  pixels-measure = λ now. now.total - length now.out;
 }

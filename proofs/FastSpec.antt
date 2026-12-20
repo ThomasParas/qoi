@@ -1,0 +1,262 @@
+-- Facts for `src/fast.rt`: the spec's chunks, read from the file at a position instead of from the front of
+-- what is left of it, and one pass of the fast decoder's loop.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.qoi.crate.proofs.Encoding use copies-snoc, run-chunk
+from Rattle.qoi.crate.proofs.Spec use
+    chunk-empty, chunk-op, finish-bad-run, luma-full, luma-short, op-diff, op-index, op-luma, op-rgb, op-rgba,
+    op-run, pixels-step, rgb-full, rgb-short, rgba-full, rgba-short, step-chunk, step-fail, decode-fail
+from Rattle.qoi.specs.Encode use copies
+from Rattle.qoi.specs.Qoi use
+    Pixel, blank, byte, bytes, chunk, decode, diff, empty_index, finish, hash, header_ok, height, luma, luma_op,
+    pixels, rgb, rgba, start, step, width
+from RattleGenerated.Prelude use List, None, Option, Some, [], false, true, ◌%◌, ◌++◌, ◌/◌, ◌∷◌, ◌≡◌, ◌≢◌
+from native.List use drop, get_elem?, get_or, length, length-append, length-drop, set
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- ---- reading by position
+
+-- The byte at i, and what follows it from position n = i + 1.
+pub step-at : (f : List ℕ) (i n b : ℕ) → n ≡ i + 1 → get_elem? f i ≡ Some b → drop i f ≡ b ∷ drop n f
+step-at f i n b e h = drop_next f i h ∙ ap (λ (k : ℕ). b ∷ drop k f) (sym e)
+
+pub length-copies : (n : ℕ) (p : Pixel) → length (copies n p) ≡ 4 * n
+length-copies zero p = refl
+length-copies (suc n) p = let r = length-copies n p in omega (r)
+
+-- ---- each kind of chunk, at position i
+
+pub chunk-index-at : (p : Pixel) (idx : List Pixel) (f : List ℕ) (i b : ℕ)
+    → get_elem? f i ≡ Some b → b < 64
+    → chunk p idx (drop i f) ≡ Some ((get_or idx b blank, 0), drop (i + 1) f)
+chunk-index-at p idx f i b h lt =
+    chunk-op p idx (drop i f) (drop (i + 1) f) b (step-at f i (i + 1) b refl h)
+    ∙ op-index p idx b (drop (i + 1) f) lt
+
+pub chunk-diff-at : (p : Pixel) (idx : List Pixel) (f : List ℕ) (i b : ℕ)
+    → get_elem? f i ≡ Some b → 64 ≤ b → b < 128
+    → chunk p idx (drop i f) ≡ Some ((diff p b, 0), drop (i + 1) f)
+chunk-diff-at p idx f i b h lo hi =
+    chunk-op p idx (drop i f) (drop (i + 1) f) b (step-at f i (i + 1) b refl h)
+    ∙ op-diff p idx b (drop (i + 1) f) lo hi
+
+pub chunk-luma-at : (p : Pixel) (idx : List Pixel) (f : List ℕ) (i b b2 : ℕ)
+    → get_elem? f i ≡ Some b → get_elem? f (i + 1) ≡ Some b2 → 128 ≤ b → b < 192
+    → chunk p idx (drop i f) ≡ Some ((luma p b b2, 0), drop (i + 2) f)
+chunk-luma-at p idx f i b b2 h h2 lo hi =
+    chunk-op p idx (drop i f) (drop (i + 1) f) b (step-at f i (i + 1) b refl h)
+    ∙ op-luma p idx b (drop (i + 1) f) lo hi
+    ∙ ap (λ (l : List ℕ). luma_op p b l) (step-at f (i + 1) (i + 2) b2 (omega) h2)
+    ∙ luma-full p b b2 (drop (i + 2) f)
+
+pub chunk-rgb-at : (p : Pixel) (idx : List Pixel) (f : List ℕ) (i b r g bl : ℕ)
+    → get_elem? f i ≡ Some b → b ≡ 254
+    → get_elem? f (i + 1) ≡ Some r → get_elem? f (i + 2) ≡ Some g → get_elem? f (i + 3) ≡ Some bl
+    → chunk p idx (drop i f) ≡ Some (((r, g, bl, p.3), 0), drop (i + 4) f)
+chunk-rgb-at p idx f i b r g bl h hb h1 h2 h3 =
+    let s : drop (i + 1) f ≡ r ∷ g ∷ bl ∷ drop (i + 4) f =
+        step-at f (i + 1) (i + 2) r (omega) h1
+        ∙ ap (λ (l : List ℕ). r ∷ l)
+            (step-at f (i + 2) (i + 3) g (omega) h2 ∙ ap (λ (l : List ℕ). g ∷ l) (step-at f (i + 3) (i + 4) bl (omega) h3)) in
+    chunk-op p idx (drop i f) (drop (i + 1) f) b (step-at f i (i + 1) b refl h)
+    ∙ op-rgb p idx b (drop (i + 1) f) hb
+    ∙ ap (λ (l : List ℕ). rgb p l) s
+    ∙ rgb-full p r g bl (drop (i + 4) f)
+
+pub chunk-rgba-at : (p : Pixel) (idx : List Pixel) (f : List ℕ) (i b r g bl a : ℕ)
+    → get_elem? f i ≡ Some b → b ≡ 255
+    → get_elem? f (i + 1) ≡ Some r → get_elem? f (i + 2) ≡ Some g → get_elem? f (i + 3) ≡ Some bl
+    → get_elem? f (i + 4) ≡ Some a
+    → chunk p idx (drop i f) ≡ Some (((r, g, bl, a), 0), drop (i + 5) f)
+chunk-rgba-at p idx f i b r g bl a h hb h1 h2 h3 h4 =
+    let s : drop (i + 1) f ≡ r ∷ g ∷ bl ∷ a ∷ drop (i + 5) f =
+        step-at f (i + 1) (i + 2) r (omega) h1
+        ∙ ap (λ (l : List ℕ). r ∷ l)
+            (step-at f (i + 2) (i + 3) g (omega) h2
+              ∙ ap (λ (l : List ℕ). g ∷ l)
+                  (step-at f (i + 3) (i + 4) bl (omega) h3
+                    ∙ ap (λ (l : List ℕ). bl ∷ l) (step-at f (i + 4) (i + 5) a (omega) h4))) in
+    chunk-op p idx (drop i f) (drop (i + 1) f) b (step-at f i (i + 1) b refl h)
+    ∙ op-rgba p idx b (drop (i + 1) f) hb
+    ∙ ap (λ (l : List ℕ). rgba l) s
+    ∙ rgba-full r g bl a (drop (i + 5) f)
+
+-- Where the file is too short for the chunk.
+
+pub chunk-end-at : (p : Pixel) (idx : List Pixel) (f : List ℕ) (i : ℕ)
+    → length f ≤ i → chunk p idx (drop i f) ≡ None
+chunk-end-at p idx f i le = chunk-empty p idx (drop i f) (omega (length-drop i f, le))
+
+pub chunk-luma-short-at : (p : Pixel) (idx : List Pixel) (f : List ℕ) (i b : ℕ)
+    → get_elem? f i ≡ Some b → 128 ≤ b → b < 192 → length f - i < 2
+    → chunk p idx (drop i f) ≡ None
+chunk-luma-short-at p idx f i b h lo hi short =
+    chunk-op p idx (drop i f) (drop (i + 1) f) b (step-at f i (i + 1) b refl h)
+    ∙ op-luma p idx b (drop (i + 1) f) lo hi
+    ∙ luma-short p b (drop (i + 1) f) (omega (length-drop (i + 1) f, short))
+
+pub chunk-rgb-short-at : (p : Pixel) (idx : List Pixel) (f : List ℕ) (i b : ℕ)
+    → get_elem? f i ≡ Some b → b ≡ 254 → length f - i < 4
+    → chunk p idx (drop i f) ≡ None
+chunk-rgb-short-at p idx f i b h hb short =
+    chunk-op p idx (drop i f) (drop (i + 1) f) b (step-at f i (i + 1) b refl h)
+    ∙ op-rgb p idx b (drop (i + 1) f) hb
+    ∙ rgb-short p (drop (i + 1) f) (omega (length-drop (i + 1) f, short))
+
+pub chunk-rgba-short-at : (p : Pixel) (idx : List Pixel) (f : List ℕ) (i b : ℕ)
+    → get_elem? f i ≡ Some b → b ≡ 255 → length f - i < 5
+    → chunk p idx (drop i f) ≡ None
+chunk-rgba-short-at p idx f i b h hb short =
+    chunk-op p idx (drop i f) (drop (i + 1) f) b (step-at f i (i + 1) b refl h)
+    ∙ op-rgba p idx b (drop (i + 1) f) hb
+    ∙ rgba-short (drop (i + 1) f) (omega (length-drop (i + 1) f, short))
+
+-- ---- one pass of the loop
+
+-- A chunk that gives one pixel.
+pub fast-advance :
+    {T : Option ((List ℕ × ℕ) × List ℕ)}
+    (f out out2 : List ℕ) (p p2 : Pixel) (idx idx2 : List Pixel) (i i2 total : ℕ)
+    → length out < total → (total - length out) % 4 ≡ 0
+    → chunk p idx (drop i f) ≡ Some ((p2, 0), drop i2 f)
+    → out2 ≡ out ++ bytes p2 → idx2 ≡ set idx (hash p2) p2
+    → pixels ((total - length out) / 4) out p idx 0 (drop i f) ≡ T
+    → (length out2 ≤ total) × ((total - length out2) % 4 ≡ 0)
+      × (pixels ((total - length out2) / 4) out2 p2 idx2 0 (drop i2 f) ≡ T)
+fast-advance {T} f out out2 p p2 idx idx2 i i2 total lt m c o x inv =
+    let l2 : length out2 ≡ length out + 4 = ap (λ (l : List ℕ). length l) o ∙ length-append out (bytes p2) in
+    let e : (total - length out) / 4 ≡ suc ((total - length out2) / 4) = omega (l2, lt, m) in
+    let st : step p idx 0 (drop i f) ≡ Some ((p2, set idx (hash p2) p2, 0), drop i2 f) =
+        step-chunk p idx 0 (drop i f) (p2, 0) (drop i2 f) (omega) c in
+    let moved : pixels ((total - length out2) / 4) out2 p2 idx2 0 (drop i2 f)
+          ≡ pixels ((total - length out2) / 4) (out ++ bytes p2) p2 (set idx (hash p2) p2) 0 (drop i2 f) =
+        λ k. pixels ((total - length out2) / 4) (o k) p2 (x k) 0 (drop i2 f) in
+    ( omega (l2, lt, m)
+    , omega (l2, lt, m)
+    , moved
+      ∙ sym (pixels-step ((total - length out2) / 4) out p idx 0 (drop i f)
+          ((p2, set idx (hash p2) p2, 0), drop i2 f) st)
+      ∙ ap (λ (n : ℕ). pixels n out p idx 0 (drop i f)) (sym e)
+      ∙ inv )
+
+-- A run chunk of b - 191 copies.
+pub fast-run :
+    {T : Option ((List ℕ × ℕ) × List ℕ)}
+    (f out out2 : List ℕ) (p : Pixel) (idx idx2 : List Pixel) (i total b : ℕ)
+    → get_elem? f i ≡ Some b → 192 ≤ b → b ≢ 254 → b ≢ 255 → b < 256
+    → 4 * (b - 191) ≤ total - length out → (total - length out) % 4 ≡ 0
+    → out2 ≡ out ++ copies (b - 191) p → idx2 ≡ set idx (hash p) p
+    → pixels ((total - length out) / 4) out p idx 0 (drop i f) ≡ T
+    → (length out2 ≤ total) × ((total - length out2) % 4 ≡ 0)
+      × (pixels ((total - length out2) / 4) out2 p idx2 0 (drop (i + 1) f) ≡ T)
+fast-run {T} f out out2 p idx idx2 i total b h lo n254 n255 hi room m o x inv =
+    let cnt : suc (b - 192) ≡ b - 191 = omega (lo) in
+    let l2 : length out2 ≡ length out + 4 * (b - 191) =
+        ap (λ (l : List ℕ). length l) o ∙ length-append out (copies (b - 191) p)
+        ∙ ap (λ (n : ℕ). length out + n) (length-copies (b - 191) p) in
+    let eK : (total - length out2) / 4 ≡ (total - length out) / 4 - suc (b - 192) = omega (l2, room, m, lo) in
+    let bk : b ≡ 191 + suc (b - 192) = omega (lo) in
+    let d : drop i f ≡ (191 + suc (b - 192)) ∷ drop (i + 1) f =
+        step-at f i (i + 1) b refl h ∙ ap (λ (n : ℕ). n ∷ drop (i + 1) f) bk in
+    let o2 : out2 ≡ out ++ copies (suc (b - 192)) p = o ∙ ap (λ (n : ℕ). out ++ copies n p) (sym cnt) in
+    let moved : pixels ((total - length out2) / 4) out2 p idx2 0 (drop (i + 1) f)
+          ≡ pixels ((total - length out) / 4 - suc (b - 192)) (out ++ copies (suc (b - 192)) p) p
+              (set idx (hash p) p) 0 (drop (i + 1) f) =
+        λ k. pixels (eK k) (o2 k) p (x k) 0 (drop (i + 1) f) in
+    ( omega (l2, room)
+    , omega (l2, room, m)
+    , moved
+      ∙ sym (run-chunk ((total - length out) / 4) (b - 192) out p idx (drop (i + 1) f)
+          (omega (room, m, lo)) (omega (lo, hi, n254, n255)))
+      ∙ ap (λ (l : List ℕ). pixels ((total - length out) / 4) out p idx 0 l) (sym d)
+      ∙ inv )
+
+-- ---- a run past the last pixel
+
+pub pixels-overrun : (left j : ℕ) (out : List ℕ) (p : Pixel) (idx : List Pixel) (tail : List ℕ)
+    → left ≤ j
+    → pixels left out p idx j tail ≡ Some ((out ++ copies left p, j - left), tail)
+unfolding pixels step
+pixels-overrun zero j out p idx tail _ =
+    let g : List ℕ → ℕ → Option ((List ℕ × ℕ) × List ℕ) = λ o r. Some ((o, r), tail) in
+    let z : j ≡ j - 0 = omega in
+    let res : g out j ≡ g (out ++ []) (j - 0) = λ k. g (sym (append-nil out) k) (z k) in
+    res
+pixels-overrun (suc l) j out p idx tail le =
+    let g : List ℕ → ℕ → Option ((List ℕ × ℕ) × List ℕ) = λ o r. Some ((o, r), tail) in
+    let e : j ≡ suc (j - 1) = omega in
+    let e2 : j - 1 - l ≡ j - suc l = omega in
+    let st : step p idx (suc (j - 1)) tail ≡ Some ((p, idx, j - 1), tail) = refl in
+    let fix : g ((out ++ bytes p) ++ copies l p) (j - 1 - l) ≡ g (out ++ copies (suc l) p) (j - suc l) =
+        λ k. g (append_assoc out (bytes p) (copies l p) k) (e2 k) in
+    ap (λ (r : ℕ). pixels (suc l) out p idx r tail) e
+    ∙ pixels-step l out p idx (suc (j - 1)) tail ((p, idx, j - 1), tail) st
+    ∙ pixels-overrun l (j - 1) (out ++ bytes p) p idx tail (omega)
+    ∙ fix
+
+pub decode-pending : (file o rest : List ℕ) (w h r : ℕ)
+    → header_ok file ≡ true → w ≡ width file → h ≡ height file
+    → pixels (w * h) [] start empty_index 0 (drop 14 file) ≡ Some ((o, r), rest)
+    → r ≢ 0 → decode file ≡ None
+unfolding decode
+decode-pending file o rest w h r ok wis his e ne =
+    rw (ok, ← wis, ← his, e) (finish-bad-run w h (byte file 12) (byte file 13) r o rest ne)
+
+-- A run chunk that asks for more pixels than are left: the file is malformed.
+pub decode-overrun : (file out : List ℕ) (p : Pixel) (idx : List Pixel) (i b w h left : ℕ)
+    → header_ok file ≡ true → w ≡ width file → h ≡ height file
+    → get_elem? file i ≡ Some b → 192 ≤ b → b ≢ 254 → b ≢ 255
+    → 0 < left → left < b - 191
+    → pixels left out p idx 0 (drop i file) ≡ pixels (w * h) [] start empty_index 0 (drop 14 file)
+    → decode file ≡ None
+decode-overrun file out p idx i b w h left ok wis his hb lo n254 n255 pos over same =
+    let c : chunk p idx (drop i file) ≡ Some ((p, b - 192), drop (i + 1) file) =
+        chunk-op p idx (drop i file) (drop (i + 1) file) b (step-at file i (i + 1) b refl hb)
+        ∙ op-run p idx b (drop (i + 1) file) lo n254 n255 in
+    let st : step p idx 0 (drop i file) ≡ Some ((p, set idx (hash p) p, b - 192), drop (i + 1) file) =
+        step-chunk p idx 0 (drop i file) (p, b - 192) (drop (i + 1) file) (omega) c in
+    let e : left ≡ suc (left - 1) = omega in
+    let run : pixels left out p idx 0 (drop i file)
+          ≡ Some (((out ++ bytes p) ++ copies (left - 1) p, b - 192 - (left - 1)), drop (i + 1) file) =
+        ap (λ (n : ℕ). pixels n out p idx 0 (drop i file)) e
+        ∙ pixels-step (left - 1) out p idx 0 (drop i file) ((p, set idx (hash p) p, b - 192), drop (i + 1) file) st
+        ∙ pixels-overrun (left - 1) (b - 192) (out ++ bytes p) p (set idx (hash p) p) (drop (i + 1) file) (omega) in
+    decode-pending file ((out ++ bytes p) ++ copies (left - 1) p) (drop (i + 1) file) w h (b - 192 - (left - 1))
+      ok wis his (sym same ∙ run) (λ z. absurd omega)
+
+-- ---- the run helper's loop
+
+pub fill-step : (base out out4 : List ℕ) (k : ℕ) (p : Pixel)
+    → out ≡ base ++ copies k p → out4 ≡ out ++ bytes p → out4 ≡ base ++ copies (k + 1) p
+fill-step base out out4 k p o o4 =
+    o4 ∙ ap (λ (l : List ℕ). l ++ bytes p) o ∙ append_assoc base (copies k p) (bytes p)
+    ∙ ap (λ (l : List ℕ). base ++ l) (sym (copies-snoc k p))
+
+-- ---- glue for the goals of `src/fast.rt`
+
+-- A chunk's result, at equal values.
+pub chunk-as : (p : Pixel) (idx : List Pixel) (f : List ℕ) (i j i2 : ℕ) (q p2 : Pixel)
+    → chunk p idx (drop i f) ≡ Some ((q, 0), drop j f) → q ≡ p2 → j ≡ i2
+    → chunk p idx (drop i f) ≡ Some ((p2, 0), drop i2 f)
+chunk-as p idx f i j i2 q p2 c e e2 =
+    let moved : Some ((q, 0), drop j f) ≡ Some ((p2, 0), drop i2 f) = λ k. Some ((e k, 0), drop (e2 k) f) in
+    c ∙ moved
+
+-- A chunk that can't be read: the file is malformed.
+pub fast-fail : (f out : List ℕ) (p : Pixel) (idx : List Pixel) (i w h total : ℕ)
+    → header_ok f ≡ true → w ≡ width f → h ≡ height f
+    → length out < total → (total - length out) % 4 ≡ 0
+    → chunk p idx (drop i f) ≡ None
+    → pixels ((total - length out) / 4) out p idx 0 (drop i f) ≡ pixels (w * h) [] start empty_index 0 (drop 14 f)
+    → decode f ≡ None
+fast-fail f out p idx i w h total ok wis his lt m c same =
+    decode-fail f out (drop i f) p idx 0 w h ((total - length out) / 4) (omega (lt, m)) ok wis his
+      (step-fail p idx 0 (drop i f) (omega) c) same
+
+-- Moving the input position to an equal one.
+pub at-i : {T : Option ((List ℕ × ℕ) × List ℕ)} (K : ℕ) (out : List ℕ) (p : Pixel) (idx : List Pixel) (f : List ℕ)
+    (i i2 : ℕ)
+    → i2 ≡ i → pixels K out p idx 0 (drop i f) ≡ T → pixels K out p idx 0 (drop i2 f) ≡ T
+at-i K out p idx f i i2 e r = ap (λ (n : ℕ). pixels K out p idx 0 (drop n f)) e ∙ r

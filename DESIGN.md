@@ -111,3 +111,9 @@ The order is your choice: B and C are independent, because both are proved again
 - The encoder files each run's pixel into its index table, as the decoder does. `qoi.h`'s encoder doesn't, so our files can be a byte or two smaller and aren't always byte-identical to `qoi.h`'s. They are still valid QOI.
 - The encoder's plan and loop invariant (`Progress`) are in `specs/Encode.antt`. The lemmas are in `proofs/Encoding.antt`, and the two hand-answered goals are in `proofs/Encoder.antt`.
 - `reference::fits` gained a second promise, that width × height < 400,000,000, which the encoder needs to compute the pixel count without overflow.
+
+## As built (milestone C, 2026-12-20)
+
+- The fast decoder appends to a `Vec` whose room is reserved once, reads the file by position, and fills runs in one inner loop. A zero-filled buffer written by index was measured first and was no faster, or slower, so it was dropped. Packing pixels into `u32` was not tried.
+- It has the same contract as the reference decoder (`result ≡ twin.decode file.now`). The lemmas are in `proofs/FastSpec.antt`, and the 14 hand-answered goals are in `proofs/Fast.antt`.
+- On 2048 × 2048 test images it is about 1.15 times as fast as the reference on a photo-like image, and about 3.4 times on flat blocks.

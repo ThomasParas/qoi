@@ -7,10 +7,13 @@
 #![total]
 
 mod encode;
+mod fast;
 mod image;
 mod reference;
 
 use image::Image;
+use std::env;
+use std::time::Instant;
 
 /// A QOI file: a header that starts with `q`, then `chunks`, then the end marker.
 #[partial]
@@ -61,8 +64,9 @@ fn same(got: Option<Image>, want: &[u8]) -> bool {
 #[partial]
 #[unconfined]
 fn check(name: &str, bytes: &[u8], want: &[u8]) {
-    let ok = same(reference::decode(bytes), want);
-    println!("{} {}", if ok { "PASS" } else { "FAIL" }, name);
+    let slow = same(reference::decode(bytes), want);
+    let quick = same(fast::decode(bytes), want);
+    println!("{} {}", if slow && quick { "PASS" } else { "FAIL" }, name);
 }
 
 /// An image from its pixel bytes.
@@ -109,11 +113,77 @@ fn refused(name: &str, img: Image) {
     println!("{} refused: {}", if ok { "PASS" } else { "FAIL" }, name);
 }
 
+/// A photo-like test image: smooth gradients with a little noise, so every kind of chunk shows up.
+#[partial]
+#[unconfined]
+fn photo(w: u32, h: u32) -> Image {
+    let mut v = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let n = x.wrapping_mul(2654435761).wrapping_add(y.wrapping_mul(40503));
+            let noise = n / 268435456 % 4;
+            v.push(((x / 4 + noise) % 256) as u8);
+            v.push(((y / 4 + x / 16) % 256) as u8);
+            v.push(((x / 2 + y / 2 + noise / 2) % 256) as u8);
+            v.push(255);
+        }
+    }
+    Image { width: w, height: h, channels: 4, colorspace: 0, pixels: v }
+}
+
+/// A flat test image: big blocks of one color, so most chunks are runs.
+#[partial]
+#[unconfined]
+fn blocks(w: u32, h: u32) -> Image {
+    let mut v = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            v.push(((x / 64 * 37 + y / 64 * 11) % 256) as u8);
+            v.push(((x / 64 * 13) % 256) as u8);
+            v.push(((y / 64 * 29) % 256) as u8);
+            v.push(255);
+        }
+    }
+    Image { width: w, height: h, channels: 4, colorspace: 0, pixels: v }
+}
+
+/// Times both decoders on the encoded image, 5 times each, and checks that both give the image back.
+#[partial]
+#[unconfined]
+fn bench(name: &str, img: Image) {
+    let start = Instant::now();
+    let encoded = encode::encode(&img);
+    let took = start.elapsed().as_nanos();
+    let bytes = match encoded {
+        None => {
+            println!("FAIL {}: not encoded", name);
+            return;
+        }
+        Some(bytes) => bytes,
+    };
+    println!("{}: {} pixel bytes, {} file bytes, encoded in {} ns", name, img.pixels.len(), bytes.len(), took);
+    for _ in 0..5 {
+        let t1 = Instant::now();
+        let slow = reference::decode(&bytes);
+        let n1 = t1.elapsed().as_nanos();
+        let t2 = Instant::now();
+        let quick = fast::decode(&bytes);
+        let n2 = t2.elapsed().as_nanos();
+        let ok = same(slow, &img.pixels) && same(quick, &img.pixels);
+        println!("  reference {} ns, fast {} ns, {}", n1, n2, if ok { "both correct" } else { "WRONG" });
+    }
+}
+
 /// Hand-made files that cover each kind of chunk and each way to be malformed. An empty `want` means
 /// the file must be rejected.
 #[partial]
 #[unconfined]
 fn main() {
+    if env::args().nth(1).is_some() {
+        bench("photo 2048x2048", photo(2048, 2048));
+        bench("blocks 2048x2048", blocks(2048, 2048));
+        return;
+    }
     let none: &[u8] = &[];
     check("rgb", &file(113, 1, 1, 4, 0, &[254, 10, 20, 30]), &[10, 20, 30, 255]);
     check("rgba", &file(113, 1, 1, 4, 0, &[255, 1, 2, 3, 4]), &[1, 2, 3, 4]);

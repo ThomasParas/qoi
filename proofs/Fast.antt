@@ -1,0 +1,225 @@
+-- The goals of `src/fast.rt`. The work is in `FastSpec.antt`; here it is applied to the code's state.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Fast {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.qoi.crate.needs {𝓁} as needs
+from Rattle.qoi.crate.proofs.FastSpec use
+    at-i, chunk-as, chunk-diff-at, chunk-end-at, chunk-index-at, chunk-luma-at, chunk-luma-short-at, chunk-rgb-at,
+    chunk-rgb-short-at, chunk-rgba-at, chunk-rgba-short-at, decode-overrun, fast-advance, fast-fail, fast-run,
+    fill-step
+from Rattle.qoi.crate.proofs.Spec use decode-bad-end, decode-bad-header, decode-ok, pushed4, read
+from Rattle.qoi.specs.Encode use copies
+from Rattle.qoi.specs.Qoi use Pixel, blank, diff, hash, is_end, luma
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, Some, ◌++◌, ◌/◌, ◌≡◌
+from native.List use drop, get_or, length, set
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- ---- fill
+
+pub fast-fill-loop-k-preserved : needs.fast-fill-loop-k-preserved-goal
+fast-fill-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let four = pushed4 known.loop-k.out known.borrow-push.new known.borrow-push-2.new known.borrow-push-3.new
+        known.borrow-push-4.new known.args.p.0 known.args.p.1 known.args.p.2 known.args.p.3
+        known.push.ensures.value known.push-2.ensures.value known.push-3.ensures.value known.push-4.ensures.value in
+    ( fill-step known.args.out.old known.loop-k.out known.borrow-push-4.new known.loop-k.k known.args.p inv.0 four
+        ∙ ap (λ (n : ℕ). known.args.out.old ++ copies n known.args.p) (sym known.k.is)
+    , omega (known.k.is, known.loop-k-test.is) )
+
+-- ---- decode: the ways out
+
+pub fast-decode-returns-then-not-header_ok : needs.fast-decode-returns-then-not-header_ok-goal
+fast-decode-returns-then-not-header_ok known =
+    sym (decode-bad-header _ (sym known.header_ok.ensures.is ∙ known.if-not-header_ok.is))
+
+pub fast-decode-returns-then-i-len : needs.fast-decode-returns-then-i-len-goal
+fast-decode-returns-then-i-len known =
+    let inv = known.pixels.invariant in
+    let lt : length known.pixels.out < known.total.result = omega (known.len.ensures.value, known.pixels-test.is) in
+    sym (fast-fail known.args.file.now known.pixels.out known.pixels.p known.pixels.index known.pixels.i
+      known.be32-width.result known.be32-height.result known.total.result inv.4 inv.0 inv.1 lt inv.7
+      (chunk-end-at known.pixels.p known.pixels.index known.args.file.now known.pixels.i
+        (omega (known.len-2.ensures.value, known.if-i-len.is)))
+      inv.9)
+
+pub fast-decode-returns-then-len-lt2 : needs.fast-decode-returns-then-len-lt2-goal
+fast-decode-returns-then-len-lt2 known =
+    let inv = known.pixels.invariant in
+    let lt : length known.pixels.out < known.total.result = omega (known.len.ensures.value, known.pixels-test.is) in
+    sym (fast-fail known.args.file.now known.pixels.out known.pixels.p known.pixels.index known.pixels.i
+      known.be32-width.result known.be32-height.result known.total.result inv.4 inv.0 inv.1 lt inv.7
+      (chunk-luma-short-at known.pixels.p known.pixels.index known.args.file.now known.pixels.i
+        known.element-file-3.value known.element-file-3.is known.if-b-lt128.is known.if-b-lt192.is
+        (omega (known.len-then-b-lt192.ensures.value, known.if-len-lt2.is)))
+      inv.9)
+
+pub fast-decode-returns-then-len-lt4 : needs.fast-decode-returns-then-len-lt4-goal
+fast-decode-returns-then-len-lt4 known =
+    let inv = known.pixels.invariant in
+    let lt : length known.pixels.out < known.total.result = omega (known.len.ensures.value, known.pixels-test.is) in
+    sym (fast-fail known.args.file.now known.pixels.out known.pixels.p known.pixels.index known.pixels.i
+      known.be32-width.result known.be32-height.result known.total.result inv.4 inv.0 inv.1 lt inv.7
+      (chunk-rgb-short-at known.pixels.p known.pixels.index known.args.file.now known.pixels.i
+        known.element-file-3.value known.element-file-3.is known.if-b-eq254.is
+        (omega (known.len-then-b-eq254.ensures.value, known.if-len-lt4.is)))
+      inv.9)
+
+pub fast-decode-returns-then-len-lt5 : needs.fast-decode-returns-then-len-lt5-goal
+fast-decode-returns-then-len-lt5 known =
+    let inv = known.pixels.invariant in
+    let lt : length known.pixels.out < known.total.result = omega (known.len.ensures.value, known.pixels-test.is) in
+    sym (fast-fail known.args.file.now known.pixels.out known.pixels.p known.pixels.index known.pixels.i
+      known.be32-width.result known.be32-height.result known.total.result inv.4 inv.0 inv.1 lt inv.7
+      (chunk-rgba-short-at known.pixels.p known.pixels.index known.args.file.now known.pixels.i
+        known.element-file-3.value known.element-file-3.is known.if-b-eq255.is
+        (omega (known.len-then-b-eq255.ensures.value, known.if-len-lt5.is)))
+      inv.9)
+
+pub fast-decode-returns-then-count-total : needs.fast-decode-returns-then-count-total-goal
+fast-decode-returns-then-count-total known =
+    let inv = known.pixels.invariant in
+    let lt : length known.pixels.out < known.total.result = omega (known.len.ensures.value, known.pixels-test.is) in
+    sym (decode-overrun known.args.file.now known.pixels.out known.pixels.p known.pixels.index known.pixels.i
+      known.element-file-3.value known.be32-width.result known.be32-height.result
+      ((known.total.result - length known.pixels.out) / 4) inv.4 inv.0 inv.1
+      known.element-file-3.is known.if-b-lt192.is known.if-b-eq254.is known.if-b-eq255.is
+      (omega (lt, inv.7))
+      (omega (known.if-count-total.is, known.count.is, known.len-3.ensures.value, inv.7, lt))
+      inv.9)
+
+pub fast-decode-returns-then-not-is_end : needs.fast-decode-returns-then-not-is_end-goal
+fast-decode-returns-then-not-is_end known =
+    let inv = known.pixels.invariant in
+    let r : known.index.result.now ≡ drop known.pixels.i known.args.file.now = known.index.ensures.value in
+    sym (decode-bad-end known.args.file.now known.pixels.out (drop known.pixels.i known.args.file.now) known.pixels.p
+      known.pixels.index 0 known.be32-width.result known.be32-height.result
+      ((known.total.result - length known.pixels.out) / 4)
+      (omega (known.len.ensures.value, known.pixels-test.is, inv.6)) inv.4 inv.0 inv.1 inv.9
+      (ap (λ (l : List ℕ). is_end l) (sym r) ∙ sym known.is_end.ensures.value ∙ known.if-not-is_end.is))
+
+pub fast-decode-returns : needs.fast-decode-returns-goal
+fast-decode-returns known =
+    let inv = known.pixels.invariant in
+    let r : known.index.result.now ≡ drop known.pixels.i known.args.file.now = known.index.ensures.value in
+    let made = decode-ok known.args.file.now known.pixels.out (drop known.pixels.i known.args.file.now) known.pixels.p
+        known.pixels.index 0 known.be32-width.result known.be32-height.result
+        ((known.total.result - length known.pixels.out) / 4)
+        (omega (known.len.ensures.value, known.pixels-test.is, inv.6)) inv.4 inv.0 inv.1 inv.9 refl
+        (ap (λ (l : List ℕ). is_end l) (sym r) ∙ sym known.is_end.ensures.value ∙ known.if-not-is_end.is) in
+    rw (inv.0, inv.1, inv.2, inv.3) (sym made)
+
+-- ---- decode: one pass of the loop, for each kind of chunk
+
+pub fast-decode-pixels-preserved : needs.fast-decode-pixels-preserved-goal
+fast-decode-pixels-preserved known =
+    let inv = known.pixels.invariant in
+    let lt : length known.pixels.out < known.total.result = omega (known.len.ensures.value, known.pixels-test.is) in
+    let c = chunk-as known.pixels.p known.pixels.index known.args.file.now known.pixels.i (known.pixels.i + 1)
+        known.i.result (get_or known.pixels.index known.element-file-3.value blank) known.element-index.value
+        (chunk-index-at known.pixels.p known.pixels.index known.args.file.now known.pixels.i known.element-file-3.value
+          known.element-file-3.is known.if-b-lt64.is)
+        (read known.pixels.index known.element-file-3.value blank known.element-index.is)
+        (sym known.i.is) in
+    let a = fast-advance known.args.file.now known.pixels.out known.borrow-emit.new known.pixels.p
+        known.element-index.value known.pixels.index known.borrow-emit-then-b-lt64.new known.pixels.i known.i.result
+        known.total.result lt inv.7 c known.emit.ensures.wrote known.emit.ensures.stored inv.9 in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5, a.0, a.1
+    , omega (known.i.is, known.if-i-len.is, known.len-2.ensures.value), a.2 )
+
+pub fast-decode-pixels-preserved-2 : needs.fast-decode-pixels-preserved-2-goal
+fast-decode-pixels-preserved-2 known =
+    let inv = known.pixels.invariant in
+    let lt : length known.pixels.out < known.total.result = omega (known.len.ensures.value, known.pixels-test.is) in
+    let c = chunk-as known.pixels.p known.pixels.index known.args.file.now known.pixels.i (known.pixels.i + 1)
+        known.i.result (diff known.pixels.p known.element-file-3.value) known.diff-p.result
+        (chunk-diff-at known.pixels.p known.pixels.index known.args.file.now known.pixels.i known.element-file-3.value
+          known.element-file-3.is known.if-b-lt64.is known.if-b-lt128.is)
+        (sym known.diff-p.ensures.value)
+        (sym known.i.is) in
+    let a = fast-advance known.args.file.now known.pixels.out known.borrow-emit-then-b-lt128.new known.pixels.p
+        known.diff-p.result known.pixels.index known.borrow-emit-then-b-lt128-2.new known.pixels.i known.i.result
+        known.total.result lt inv.7 c known.emit-then-b-lt128.ensures.wrote known.emit-then-b-lt128.ensures.stored
+        inv.9 in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5, a.0, a.1
+    , omega (known.i.is, known.if-i-len.is, known.len-2.ensures.value), a.2 )
+
+pub fast-decode-pixels-preserved-3 : needs.fast-decode-pixels-preserved-3-goal
+fast-decode-pixels-preserved-3 known =
+    let inv = known.pixels.invariant in
+    let lt : length known.pixels.out < known.total.result = omega (known.len.ensures.value, known.pixels-test.is) in
+    let c = chunk-as known.pixels.p known.pixels.index known.args.file.now known.pixels.i (known.pixels.i + 2)
+        known.i.result (luma known.pixels.p known.element-file-3.value known.element-file-4.value) known.luma-p.result
+        (chunk-luma-at known.pixels.p known.pixels.index known.args.file.now known.pixels.i known.element-file-3.value
+          known.element-file-4.value known.element-file-3.is known.element-file-4.is known.if-b-lt128.is
+          known.if-b-lt192.is)
+        (sym known.luma-p.ensures.value)
+        (sym known.i.is) in
+    let a = fast-advance known.args.file.now known.pixels.out known.borrow-emit-then-b-lt192.new known.pixels.p
+        known.luma-p.result known.pixels.index known.borrow-emit-then-b-lt192-2.new known.pixels.i known.i.result
+        known.total.result lt inv.7 c known.emit-then-b-lt192.ensures.wrote known.emit-then-b-lt192.ensures.stored
+        inv.9 in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5, a.0, a.1
+    , omega (known.i.is, known.if-len-lt2.is, known.len-then-b-lt192.ensures.value), a.2 )
+
+pub fast-decode-pixels-preserved-4 : needs.fast-decode-pixels-preserved-4-goal
+fast-decode-pixels-preserved-4 known =
+    let inv = known.pixels.invariant in
+    let lt : length known.pixels.out < known.total.result = omega (known.len.ensures.value, known.pixels-test.is) in
+    let q : Pixel = (known.element-file-4.value, known.element-file-5.value, known.element-file-6.value, known.pixels.p.3) in
+    let c = chunk-as known.pixels.p known.pixels.index known.args.file.now known.pixels.i (known.pixels.i + 4)
+        known.i.result q q
+        (chunk-rgb-at known.pixels.p known.pixels.index known.args.file.now known.pixels.i known.element-file-3.value
+          known.element-file-4.value known.element-file-5.value known.element-file-6.value
+          known.element-file-3.is known.if-b-eq254.is known.element-file-4.is known.element-file-5.is
+          known.element-file-6.is)
+        refl
+        (sym known.i.is) in
+    let a = fast-advance known.args.file.now known.pixels.out known.borrow-emit-then-b-eq254.new known.pixels.p q
+        known.pixels.index known.borrow-emit-then-b-eq254-2.new known.pixels.i known.i.result
+        known.total.result lt inv.7 c known.emit-then-b-eq254.ensures.wrote known.emit-then-b-eq254.ensures.stored
+        inv.9 in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5, a.0, a.1
+    , omega (known.i.is, known.if-len-lt4.is, known.len-then-b-eq254.ensures.value), a.2 )
+
+pub fast-decode-pixels-preserved-5 : needs.fast-decode-pixels-preserved-5-goal
+fast-decode-pixels-preserved-5 known =
+    let inv = known.pixels.invariant in
+    let lt : length known.pixels.out < known.total.result = omega (known.len.ensures.value, known.pixels-test.is) in
+    let q : Pixel = (known.element-file-4.value, known.element-file-5.value, known.element-file-6.value, known.element-file-7.value) in
+    let c = chunk-as known.pixels.p known.pixels.index known.args.file.now known.pixels.i (known.pixels.i + 5)
+        known.i.result q q
+        (chunk-rgba-at known.pixels.p known.pixels.index known.args.file.now known.pixels.i known.element-file-3.value
+          known.element-file-4.value known.element-file-5.value known.element-file-6.value known.element-file-7.value
+          known.element-file-3.is known.if-b-eq255.is known.element-file-4.is known.element-file-5.is
+          known.element-file-6.is known.element-file-7.is)
+        refl
+        (sym known.i.is) in
+    let a = fast-advance known.args.file.now known.pixels.out known.borrow-emit-then-b-eq255.new known.pixels.p q
+        known.pixels.index known.borrow-emit-then-b-eq255-2.new known.pixels.i known.i.result
+        known.total.result lt inv.7 c known.emit-then-b-eq255.ensures.wrote known.emit-then-b-eq255.ensures.stored
+        inv.9 in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5, a.0, a.1
+    , omega (known.i.is, known.if-len-lt5.is, known.len-then-b-eq255.ensures.value), a.2 )
+
+-- A run.
+pub fast-decode-pixels-preserved-6 : needs.fast-decode-pixels-preserved-6-goal
+fast-decode-pixels-preserved-6 known =
+    let inv = known.pixels.invariant in
+    let b : ℕ = known.element-file-3.value in
+    let hi : b < 256 = known.ranges-b.b in
+    let room : 4 * (b - 191) ≤ known.total.result - length known.pixels.out =
+        omega (known.if-count-total.is, known.count.is, known.len-3.ensures.value) in
+    let o : known.borrow-fill.new ≡ known.pixels.out ++ copies (b - 191) known.pixels.p =
+        known.fill.ensures.value ∙ ap (λ (n : ℕ). known.pixels.out ++ copies n known.pixels.p) known.count.is in
+    let x : set known.pixels.index known.hash.result known.pixels.p
+          ≡ set known.pixels.index (hash known.pixels.p) known.pixels.p =
+        ap (λ (k : ℕ). set known.pixels.index k known.pixels.p) known.hash.ensures.value in
+    let r = fast-run known.args.file.now known.pixels.out known.borrow-fill.new known.pixels.p known.pixels.index
+        (set known.pixels.index known.hash.result known.pixels.p) known.pixels.i known.total.result b
+        known.element-file-3.is known.if-b-lt192.is known.if-b-eq254.is known.if-b-eq255.is hi room inv.7 o x inv.9 in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5, r.0, r.1
+    , omega (known.i.is, known.if-i-len.is, known.len-2.ensures.value)
+    , at-i ((known.total.result - length known.borrow-fill.new) / 4) known.borrow-fill.new known.pixels.p
+        (set known.pixels.index known.hash.result known.pixels.p) known.args.file.now (known.pixels.i + 1)
+        known.i.result known.i.is r.2 )

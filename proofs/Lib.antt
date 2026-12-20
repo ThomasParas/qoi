@@ -17,8 +17,10 @@ from std.Path use ap, subst, sym, ◌∙◌
 
 mod Spec
 mod Encoding
+mod FastSpec
 -- The goals of each source file
 pub mod Reference
 pub mod Encoder
+pub mod Fast
 
 pub ruleset default_tactic = (with_elements, append-nil, append_assoc)
