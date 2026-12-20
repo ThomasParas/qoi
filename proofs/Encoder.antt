@@ -1,0 +1,83 @@
+-- The goals of `src/encode.rt`. The work is in `Encoding.antt`; here it is applied to the code's state.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Encoder {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.qoi.crate.needs {𝓁} as needs
+from Rattle.qoi.crate.proofs.Encoding use
+    front4, progress-at, progress-end, progress-flush, progress-put, progress-same, some-inj
+from Rattle.qoi.crate.proofs.Spec use picked
+from Rattle.qoi.specs.Encode use after_flush, flushed
+from Rattle.qoi.specs.Qoi use Pixel, decode
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleGenerated.Prelude use List, Some, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use set
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub encode-encode-scan-preserved : needs.encode-encode-scan-preserved-goal
+encode-encode-scan-preserved known =
+    let inv = known.scan.invariant in
+    let L : List ℕ = known.scan.remaining.now in
+    let R : List ℕ = known.middle-rest.result.now in
+    let px : Pixel =
+        (known.element-remaining.value, known.element-remaining-2.value, known.element-remaining-3.value,
+         known.element-remaining-4.value) in
+    let split : L ≡ known.element-remaining.value ∷ known.element-remaining-2.value
+          ∷ known.element-remaining-3.value ∷ known.element-remaining-4.value ∷ R =
+        front4 L R _ _ _ _ known.element-remaining.starts known.element-remaining-2.starts
+          known.element-remaining-3.starts known.element-remaining-4.starts
+          (picked L R 4 known.middle-rest.ensures.rest) in
+    elim known.if-same.branch [
+      | inl way ↦
+          let same = progress-same known.args.image.now known.scan.out L R known.scan.done known.scan.run
+              known.scan.prev px known.scan.index inv.2 split (sym known.same.ensures.value ∙ way.if-same.is) inv.1 in
+          elim way.if-run-eq62.branch [
+            | inl w2 ↦
+                let full = progress-flush known.args.image.now known.scan.out w2.borrow-flush.new R
+                    (known.scan.done + 1) (known.scan.run + 1) known.scan.prev known.scan.index
+                    w2.borrow-flush-then-run-eq62.new same
+                    (w2.flush.ensures.wrote ∙ ap (λ (n : ℕ). known.scan.out ++ flushed n) way.run.is)
+                    (w2.flush.ensures.stored
+                      ∙ ap (λ (n : ℕ). after_flush known.scan.index known.scan.prev n) way.run.is) in
+                ( inv.0
+                , omega (way.run-is, w2.run-is)
+                , progress-at known.args.image.now w2.borrow-flush.new known.if-same.out R R
+                    (known.scan.done + 1) known.done.result 0 known.if-same.run known.scan.prev known.if-same.prev
+                    w2.borrow-flush-then-run-eq62.new known.if-same.index full
+                    (way.out-is ∙ w2.out-is) refl known.done.is (way.run-is ∙ w2.run-is) way.prev-is
+                    (way.index-is ∙ w2.index-is) )
+            | inr w2 ↦
+                ( inv.0
+                , omega (way.run-is, w2.run-is, way.run.is, w2.if-run-eq62.is, inv.1)
+                , progress-at known.args.image.now known.scan.out known.if-same.out R R
+                    (known.scan.done + 1) known.done.result (known.scan.run + 1) known.if-same.run
+                    known.scan.prev known.if-same.prev known.scan.index known.if-same.index same
+                    (way.out-is ∙ w2.out-is) refl known.done.is (way.run-is ∙ w2.run-is ∙ way.run.is) way.prev-is
+                    (way.index-is ∙ w2.index-is) )
+          ]
+      | inr way ↦
+          let cleared = progress-flush known.args.image.now known.scan.out way.borrow-flush-else-same.new L
+              known.scan.done known.scan.run known.scan.prev known.scan.index way.borrow-flush-else-same-2.new
+              inv.2 way.flush-else-same.ensures.wrote way.flush-else-same.ensures.stored in
+          let I1 : List Pixel = way.borrow-flush-else-same-2.new in
+          let next = progress-put known.args.image.now way.borrow-flush-else-same.new way.borrow-put.new L R
+              known.scan.done known.scan.prev px I1 (set I1 way.hash.result px) cleared split
+              way.put.ensures.value (ap (λ (h : ℕ). set I1 h px) way.hash.ensures.value)
+              (omega (known.ranges-r.r)) (omega (known.ranges-g.g)) (omega (known.ranges-b.b)) in
+          ( inv.0
+          , omega (way.run-is)
+          , progress-at known.args.image.now way.borrow-put.new known.if-same.out R R
+              (known.scan.done + 1) known.done.result 0 known.if-same.run px known.if-same.prev
+              (set I1 way.hash.result px) known.if-same.index next
+              way.out-is refl known.done.is way.run-is way.prev-is way.index-is )
+    ]
+
+pub encode-encode-returns-clause-decodes : needs.encode-encode-returns-clause-decodes-goal
+encode-encode-returns-clause-decodes known bytes is =
+    let inv = known.scan.invariant in
+    let cleared = progress-flush known.args.image.now known.scan.out known.borrow-flush-2.new
+        known.scan.remaining.now known.scan.done known.scan.run known.scan.prev known.scan.index
+        known.borrow-flush-3.new inv.2 known.flush-2.ensures.wrote known.flush-2.ensures.stored in
+    let done = progress-end known.args.image.now known.borrow-flush-2.new known.scan.remaining.now
+        known.scan.done known.scan.prev known.borrow-flush-3.new inv.0 cleared known.if-len-ge4.is in
+    ap (λ (l : List ℕ). decode l) (sym (some-inj is) ∙ known.end.ensures.value) ∙ done.0

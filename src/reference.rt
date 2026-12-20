@@ -7,7 +7,7 @@ ghost { use Rattle.qoi.specs.Qoi as twin };
 ghost { from Rattle.qoi.specs.Qoi use ◌leaving◌ };
 
 /// (r * 3 + g * 5 + b * 7 + a * 11) % 64
-fn hash(p: (u8, u8, u8, u8)) -> usize
+pub fn hash(p: (u8, u8, u8, u8)) -> usize
     ensures { result ≡ twin.hash p }
 {
     (p.0 as usize * 3 + p.1 as usize * 5 + p.2 as usize * 7 + p.3 as usize * 11) % 64
@@ -102,8 +102,9 @@ fn be32(file: &[u8], i: usize) -> u32
 }
 
 /// `qoi.h`'s size check.
-fn fits(w: u32, h: u32) -> bool
-    ensures { result ≡ twin.fits w h }
+pub fn fits(w: u32, h: u32) -> bool
+    ensures is { result ≡ twin.fits w h }
+    ensures area { result ≡ true → w * h < 400000000 }
 {
     w > 0 && h > 0 && h < 400_000_000 / w
 }

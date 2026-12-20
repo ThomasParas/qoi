@@ -1,2 +1,3 @@
 -- Names for what the functions of `src/` return. Each one's contract ties it to its twin.
 pub mod Qoi
+pub mod Encode

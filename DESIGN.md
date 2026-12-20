@@ -25,7 +25,7 @@ Format source: the spec in the header comment of `qoi.h` from https://github.com
 `specs/Qoi.antt` defines the twin. A file is accepted exactly when all of the following hold. Anything else decodes to `None`.
 
 1. **Header**: 14 bytes: `"qoif"`, a big-endian `u32` width and height, `channels` ∈ {3, 4}, `colorspace` ∈ {0, 1}.
-2. **Size**: width ≥ 1, height ≥ 1, and width × height ≤ 400,000,000 pixels. That is `qoi.h`'s own limit, and it caps the output at 1.6 GB.
+2. **Size**: width ≥ 1, height ≥ 1, and height < 400,000,000 / width, exactly as `qoi.h` checks it, so under 400,000,000 pixels. That is `qoi.h`'s own limit, and it caps the output at 1.6 GB.
 3. **Chunks**: the chunks that follow produce exactly width × height pixels. A run that would go past the last pixel is malformed.
 4. **End**: then exactly the 8-byte end marker `00 00 00 00 00 00 00 01`, and **nothing after it**.
 
@@ -52,12 +52,12 @@ pub fn decode(file: &[u8]) -> Option<Image>
 // Encoder: None exactly when the image can't be a QOI file;
 // otherwise its output decodes back to the same image and fits the bound.
 pub fn encode(image: &Image) -> Option<Vec<u8>>
-    ensures valid   { result ≡ None ↔ ¬ twin.Valid image.now }
+    ensures valid   { result ≡ None ↔ plan.valid image.now ≡ false }
     ensures decodes { (bytes : List ℕ) → result ≡ Some bytes → twin.decode bytes ≡ Some image.now }
-    ensures bound   { (bytes : List ℕ) → result ≡ Some bytes → length bytes ≤ 14 + 5 * length image.now.pixels + 8 }
+    ensures bound   { (bytes : List ℕ) → result ≡ Some bytes → length bytes ≤ 22 + 5 * (image.now.width * image.now.height) }
 ```
 
-`twin.Valid` says that the dimensions are in range, the pixel list has exactly width × height entries, and the labels are in range.
+`plan.valid` (in `specs/Encode.antt`) says that the dimensions are in range, the pixel list has exactly width × height entries, and the labels are in range.
 
 The encoder theorem doesn't depend on how the encoder chooses its chunks. Any chunks that decode correctly satisfy it, so it can use the usual `qoi.h` strategy (run, then index, then diff, then luma, then RGB or RGBA) freely.
 
@@ -104,3 +104,10 @@ The order is your choice: B and C are independent, because both are proved again
 - **Wrapping byte arithmetic** in `DIFF` and `LUMA`: the spec uses `% 256` throughout, and we'll need a few small modular-arithmetic lemmas.
 - **Encoder invariant:** the round trip depends on the encoder's and decoder's index tables staying identical, including through runs. If that becomes too heavy, a fallback is an encoder that never emits `INDEX`. That's still correct, just a bit larger, and I'd tell you before making that change.
 - **Memory:** a large proof could need more than 16 GB. If a build dies with exit 137, I'll tell you.
+
+## As built (milestone B, 2026-12-20)
+
+- The bound was tightened to 22 + 5 bytes per pixel, from the 5 bytes per pixel *byte* first written above.
+- The encoder files each run's pixel into its index table, as the decoder does. `qoi.h`'s encoder doesn't, so our files can be a byte or two smaller and aren't always byte-identical to `qoi.h`'s. They are still valid QOI.
+- The encoder's plan and loop invariant (`Progress`) are in `specs/Encode.antt`. The lemmas are in `proofs/Encoding.antt`, and the two hand-answered goals are in `proofs/Encoder.antt`.
+- `reference::fits` gained a second promise, that width × height < 400,000,000, which the encoder needs to compute the pixel count without overflow.

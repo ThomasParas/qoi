@@ -1,0 +1,495 @@
+-- Facts about the encoder's spec, `specs/Encode.antt`: each chunk that it writes decodes to the pixel it
+-- was written for, and the loop invariant `Progress` holds from the first pixel to the last.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.qoi.crate.proofs.Spec use
+    chunk-op, decode-ok, luma-full, op-diff, op-index, op-luma, op-rgb, op-rgba, op-run, pixels-step, rgb-full,
+    rgba-full, step-chunk
+from Rattle.qoi.specs.Encode use
+    Progress, Reaches, after_flush, copies, diff_byte, end_marker, flushed, header, luma_first, luma_rb,
+    luma_second, off, put, same, small_diff, small_luma, valid
+from Rattle.qoi.specs.Qoi use
+    Image, Pixel, blank, byte, bytes, chunk, decode, diff, empty_index, fits, hash, header_ok, height, image,
+    is_end, luma, pixels, start, step, width
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, true, ◌%◌, ◌&&◌, ◌++◌, ◌/◌, ◌||◌, ◌∷◌,
+    ◌≡◌, ◌≢◌
+from native.List use drop, get_or, length, length-append, length-eq-zero_iff, set
+from native.Nat use mul-le-mul_right
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- small tools
+
+-- Split on a test, keeping its value.
+pub by_bool : {P : Type 0} (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+by_bool true t f = t refl
+by_bool false t f = f refl
+
+-- Pixels with equal parts are equal.
+pub pix-eq : (a b : Pixel) → a.0 ≡ b.0 → a.1 ≡ b.1 → a.2 ≡ b.2 → a.3 ≡ b.3 → a ≡ b
+pix-eq a b e0 e1 e2 e3 = λ i. (e0 i, e1 i, e2 i, e3 i)
+
+pub same-eq : (a b : Pixel) → same a b ≡ true → a ≡ b
+same-eq a b h = pix-eq a b (grind (h)) (grind (h)) (grind (h)) (grind (h))
+
+pub image-eq : (img : Image) (w h c s : ℕ) (px : List ℕ)
+    → w ≡ img.width → h ≡ img.height → c ≡ img.channels → s ≡ img.colorspace → px ≡ img.pixels
+    → Some (image w h c s px) ≡ Some img
+image-eq img w h c s px ew eh ec es ep = λ i. Some (image (ew i) (eh i) (ec i) (es i) (ep i))
+
+-- ---- the size check
+
+pub fits-area : (w h : ℕ) → fits w h ≡ true → w * h < 400000000
+fits-area w h ok =
+    let p0 : 0 < w = grind (ok) in
+    let p2 : h < 400000000 / w = grind (ok) in
+    let m : suc h * w ≤ 400000000 / w * w = mul-le-mul_right w p2 in
+    first_of (omega (m, p0), grind (m, p0))
+
+pub fits-wide : (w h : ℕ) → fits w h ≡ true → (w ≤ 400000000) × (h ≤ 400000000)
+fits-wide w h ok =
+    let p0 : 0 < w = grind (ok) in
+    let p1 : 0 < h = grind (ok) in
+    let area = fits-area w h ok in
+    let mw : suc 0 * w ≤ h * w = mul-le-mul_right w p1 in
+    let mh : suc 0 * h ≤ w * h = mul-le-mul_right h p0 in
+    (first_of (omega (mw, area), grind (mw, area)), first_of (omega (mh, area), grind (mh, area)))
+
+-- The 4 header bytes of a u32 give it back.
+pub be32-back : (w : ℕ) → w < 4294967296
+    → (w / 16777216) * 16777216 + (w / 65536 % 256) * 65536 + (w / 256 % 256) * 256 + w % 256 ≡ w
+be32-back w lt = omega
+
+-- ---- runs
+
+pub copies-snoc : (k : ℕ) (p : Pixel) → copies (k + 1) p ≡ copies k p ++ bytes p
+copies-snoc zero p = append-nil (bytes p)
+copies-snoc (suc k) p =
+    let e : suc k + 1 ≡ suc (k + 1) = omega in
+    ap (λ n. copies n p) e
+    ∙ ap (λ l. bytes p ++ l) (copies-snoc k p)
+    ∙ sym (append_assoc (bytes p) (copies k p) (bytes p))
+
+-- A pending run of j writes j copies of the pixel.
+pub run-pixels : (j left : ℕ) (out : List ℕ) (p : Pixel) (index : List Pixel) (tail : List ℕ)
+    → j ≤ left
+    → pixels left out p index j tail ≡ pixels (left - j) (out ++ copies j p) p index 0 tail
+unfolding step
+run-pixels zero left out p index tail _ =
+    let z : left - 0 ≡ left = omega in
+    sym (ap (λ n. pixels n (out ++ []) p index 0 tail) z ∙ ap (λ o. pixels left o p index 0 tail) (append-nil out))
+run-pixels (suc j) left out p index tail le =
+    let e : left ≡ suc (left - 1) = omega in
+    let st : step p index (suc j) tail ≡ Some ((p, index, j), tail) = refl in
+    let e2 : left - 1 - j ≡ left - suc j = omega in
+    ap (λ n. pixels n out p index (suc j) tail) e
+    ∙ pixels-step (left - 1) out p index (suc j) tail ((p, index, j), tail) st
+    ∙ run-pixels j (left - 1) (out ++ bytes p) p index tail (omega)
+    ∙ ap (λ n. pixels n ((out ++ bytes p) ++ copies j p) p index 0 tail) e2
+    ∙ ap (λ o. pixels (left - suc j) o p index 0 tail) (append_assoc out (bytes p) (copies j p))
+
+-- A QOI_OP_RUN chunk of 1 + k.
+pub run-chunk : (left k : ℕ) (out : List ℕ) (p : Pixel) (index : List Pixel) (tail : List ℕ)
+    → suc k ≤ left → suc k ≤ 62
+    → pixels left out p index 0 ((191 + suc k) ∷ tail)
+      ≡ pixels (left - suc k) (out ++ copies (suc k) p) p (set index (hash p) p) 0 tail
+run-chunk left k out p index tail le small =
+    let ne254 : 191 + suc k ≢ 254 = λ h. absurd omega in
+    let ne255 : 191 + suc k ≢ 255 = λ h. absurd omega in
+    let count : 191 + suc k - 192 ≡ k = omega in
+    let f : ℕ → Option ((Pixel × ℕ) × List ℕ) = λ n. Some ((p, n), tail) in
+    let c : chunk p index ((191 + suc k) ∷ tail) ≡ Some ((p, k), tail) =
+        chunk-op p index ((191 + suc k) ∷ tail) tail (191 + suc k) refl
+        ∙ op-run p index (191 + suc k) tail (omega) ne254 ne255
+        ∙ ap f count in
+    let st : step p index 0 ((191 + suc k) ∷ tail) ≡ Some ((p, set index (hash p) p, k), tail) =
+        step-chunk p index 0 ((191 + suc k) ∷ tail) (p, k) tail (omega) c in
+    let e : left ≡ suc (left - 1) = omega in
+    let e2 : left - 1 - k ≡ left - suc k = omega in
+    ap (λ n. pixels n out p index 0 ((191 + suc k) ∷ tail)) e
+    ∙ pixels-step (left - 1) out p index 0 ((191 + suc k) ∷ tail) ((p, set index (hash p) p, k), tail) st
+    ∙ run-pixels k (left - 1) (out ++ bytes p) p (set index (hash p) p) tail (omega)
+    ∙ ap (λ n. pixels n ((out ++ bytes p) ++ copies k p) p (set index (hash p) p) 0 tail) e2
+    ∙ ap (λ o. pixels (left - suc k) o p (set index (hash p) p) 0 tail) (append_assoc out (bytes p) (copies k p))
+
+pub flushed-pos : (run : ℕ) → 0 < run → flushed run ≡ [ 191 + run ]
+flushed-pos run pos = first_of (grind_qf (pos), grind (pos))
+
+pub after-flush-pos : (index : List Pixel) (p : Pixel) (run : ℕ) → 0 < run → after_flush index p run ≡ set index (hash p) p
+after-flush-pos index p run pos = first_of (grind_qf (pos), grind (pos))
+
+pub flushed-len : (run : ℕ) → length (flushed run) ≤ run
+flushed-len zero = first_of (omega, grind)
+flushed-len (suc k) =
+    let l : length (flushed (suc k)) ≡ length [ 191 + suc k ] = ap (λ (x : List ℕ). length x) (flushed-pos (suc k) (omega)) in
+    omega (l)
+
+pub reaches-flush : (N : ℕ) (c out : List ℕ) (left run : ℕ) (p : Pixel) (index : List Pixel)
+    → Reaches N c left out p index → run ≤ left → run ≤ 62
+    → Reaches N (c ++ flushed run) (left - run) (out ++ copies run p) p (after_flush index p run)
+reaches-flush N c out left zero p index r _ _ = λ tail.
+    let z : left - 0 ≡ left = omega in
+    ap (λ l. pixels N [] start empty_index 0 l) (append_assoc c [] tail)
+    ∙ r tail
+    ∙ sym (ap (λ n. pixels n (out ++ []) p index 0 tail) z ∙ ap (λ o. pixels left o p index 0 tail) (append-nil out))
+reaches-flush N c out left (suc k) p index r le small = λ tail.
+    let f : flushed (suc k) ≡ [ 191 + suc k ] = flushed-pos (suc k) (omega) in
+    let a : after_flush index p (suc k) ≡ set index (hash p) p = after-flush-pos index p (suc k) (omega) in
+    ap (λ m. pixels N [] start empty_index 0 ((c ++ m) ++ tail)) f
+    ∙ ap (λ l. pixels N [] start empty_index 0 l) (append_assoc c [ 191 + suc k ] tail)
+    ∙ r ((191 + suc k) ∷ tail)
+    ∙ run-chunk left k out p index tail le small
+    ∙ ap (λ ix. pixels (left - suc k) (out ++ copies (suc k) p) p ix 0 tail) (sym a)
+
+-- ---- one pixel that differs from the previous one
+
+-- Which chunk `put` writes.
+
+pub put-hit : (p : Pixel) (index : List Pixel) (px : Pixel)
+    → same (get_or index (hash px) blank) px ≡ true → put p index px ≡ [ hash px ]
+put-hit p index px h = first_of (rw h, grind_qf (h), grind (h))
+
+pub put-rgba : (p : Pixel) (index : List Pixel) (px : Pixel)
+    → same (get_or index (hash px) blank) px ≡ false → eqb px.3 p.3 ≡ false
+    → put p index px ≡ [ 255, px.0, px.1, px.2, px.3 ]
+put-rgba p index px h k = first_of (rw (h, k), grind_qf (h, k), grind (h, k))
+
+pub put-diff : (p : Pixel) (index : List Pixel) (px : Pixel)
+    → same (get_or index (hash px) blank) px ≡ false → eqb px.3 p.3 ≡ true → small_diff p px ≡ true
+    → put p index px ≡ [ diff_byte p px ]
+put-diff p index px h k d = first_of (rw (h, k, d), grind_qf (h, k, d), grind (h, k, d))
+
+pub put-luma : (p : Pixel) (index : List Pixel) (px : Pixel)
+    → same (get_or index (hash px) blank) px ≡ false → eqb px.3 p.3 ≡ true → small_diff p px ≡ false
+    → small_luma p px ≡ true
+    → put p index px ≡ [ luma_first p px, luma_second p px ]
+put-luma p index px h k d l = first_of (rw (h, k, d, l), grind_qf (h, k, d, l), grind (h, k, d, l))
+
+pub put-rgb : (p : Pixel) (index : List Pixel) (px : Pixel)
+    → same (get_or index (hash px) blank) px ≡ false → eqb px.3 p.3 ≡ true → small_diff p px ≡ false
+    → small_luma p px ≡ false
+    → put p index px ≡ [ 254, px.0, px.1, px.2 ]
+put-rgb p index px h k d l = first_of (rw (h, k, d, l), grind_qf (h, k, d, l), grind (h, k, d, l))
+
+-- The arithmetic of DIFF and LUMA: adding back what the encoder subtracted gives the byte back, mod 256.
+
+pub diff-part : (x y : ℕ) → x < 256 → y < 256 → off 2 x y < 4 → (x + off 2 x y + 254) % 256 ≡ y
+diff-part x y hx hy small = omega
+
+pub diff-digits : (r g b : ℕ) → r < 4 → g < 4 → b < 4
+    → ((64 + r * 16 + g * 4 + b) / 16 % 4 ≡ r) × ((64 + r * 16 + g * 4 + b) / 4 % 4 ≡ g)
+      × ((64 + r * 16 + g * 4 + b) % 4 ≡ b)
+diff-digits r g b hr hg hb = (omega, omega, omega)
+
+pub luma-green : (x y : ℕ) → x < 256 → y < 256 → (x + off 32 x y + 224) % 256 ≡ y
+luma-green x y hx hy = omega
+
+pub luma-side : (x y gx gy : ℕ) → x < 256 → y < 256 → gx < 256 → gy < 256
+    → (x + off 32 gx gy + luma_rb x y gx gy + 216) % 256 ≡ y
+luma-side x y gx gy hx hy hgx hgy = omega
+
+pub luma-digits : (v r b : ℕ) → v < 64 → r < 16 → b < 16
+    → ((128 + v) % 64 ≡ v) × ((r * 16 + b) / 16 ≡ r) × ((r * 16 + b) % 16 ≡ b)
+luma-digits v r b hv hr hb = (omega, omega, omega)
+
+-- What each chunk decodes to.
+
+pub chunk-hit : (p : Pixel) (index : List Pixel) (px : Pixel) (tail : List ℕ)
+    → same (get_or index (hash px) blank) px ≡ true → chunk p index (hash px ∷ tail) ≡ Some ((px, 0), tail)
+chunk-hit p index px tail h =
+    let f : Pixel → Option ((Pixel × ℕ) × List ℕ) = λ q. Some ((q, 0), tail) in
+    chunk-op p index (hash px ∷ tail) tail (hash px) refl
+    ∙ op-index p index (hash px) tail (omega)
+    ∙ ap f (same-eq (get_or index (hash px) blank) px h)
+
+pub chunk-rgba : (p : Pixel) (index : List Pixel) (px : Pixel) (tail : List ℕ)
+    → chunk p index (255 ∷ px.0 ∷ px.1 ∷ px.2 ∷ px.3 ∷ tail) ≡ Some ((px, 0), tail)
+chunk-rgba p index px tail =
+    chunk-op p index (255 ∷ px.0 ∷ px.1 ∷ px.2 ∷ px.3 ∷ tail) (px.0 ∷ px.1 ∷ px.2 ∷ px.3 ∷ tail) 255 refl
+    ∙ op-rgba p index 255 (px.0 ∷ px.1 ∷ px.2 ∷ px.3 ∷ tail) refl
+    ∙ rgba-full px.0 px.1 px.2 px.3 tail
+
+pub chunk-rgb : (p : Pixel) (index : List Pixel) (px : Pixel) (tail : List ℕ)
+    → px.3 ≡ p.3 → chunk p index (254 ∷ px.0 ∷ px.1 ∷ px.2 ∷ tail) ≡ Some ((px, 0), tail)
+chunk-rgb p index px tail alpha =
+    let f : Pixel → Option ((Pixel × ℕ) × List ℕ) = λ q. Some ((q, 0), tail) in
+    chunk-op p index (254 ∷ px.0 ∷ px.1 ∷ px.2 ∷ tail) (px.0 ∷ px.1 ∷ px.2 ∷ tail) 254 refl
+    ∙ op-rgb p index 254 (px.0 ∷ px.1 ∷ px.2 ∷ tail) refl
+    ∙ rgb-full p px.0 px.1 px.2 tail
+    ∙ ap f (pix-eq (px.0, px.1, px.2, p.3) px refl refl refl (sym alpha))
+
+pub chunk-diff : (p : Pixel) (index : List Pixel) (px : Pixel) (tail : List ℕ)
+    → p.0 < 256 → p.1 < 256 → p.2 < 256 → px.0 < 256 → px.1 < 256 → px.2 < 256
+    → px.3 ≡ p.3 → small_diff p px ≡ true
+    → chunk p index (diff_byte p px ∷ tail) ≡ Some ((px, 0), tail)
+chunk-diff p index px tail a0 a1 a2 b0 b1 b2 alpha d =
+    let dr : off 2 p.0 px.0 < 4 = grind (d) in
+    let dg : off 2 p.1 px.1 < 4 = grind (d) in
+    let db : off 2 p.2 px.2 < 4 = grind (d) in
+    let dd = diff-digits (off 2 p.0 px.0) (off 2 p.1 px.1) (off 2 p.2 px.2) dr dg db in
+    let f : Pixel → Option ((Pixel × ℕ) × List ℕ) = λ q. Some ((q, 0), tail) in
+    chunk-op p index (diff_byte p px ∷ tail) tail (diff_byte p px) refl
+    ∙ op-diff p index (diff_byte p px) tail (omega) (omega)
+    ∙ ap f (pix-eq (diff p (diff_byte p px)) px
+        (first_of (omega (dd.0, diff-part p.0 px.0 a0 b0 dr), grind (dd.0, diff-part p.0 px.0 a0 b0 dr)))
+        (first_of (omega (dd.1, diff-part p.1 px.1 a1 b1 dg), grind (dd.1, diff-part p.1 px.1 a1 b1 dg)))
+        (first_of (omega (dd.2, diff-part p.2 px.2 a2 b2 db), grind (dd.2, diff-part p.2 px.2 a2 b2 db)))
+        (sym alpha))
+
+pub chunk-luma : (p : Pixel) (index : List Pixel) (px : Pixel) (tail : List ℕ)
+    → p.0 < 256 → p.1 < 256 → p.2 < 256 → px.0 < 256 → px.1 < 256 → px.2 < 256
+    → px.3 ≡ p.3 → small_luma p px ≡ true
+    → chunk p index (luma_first p px ∷ luma_second p px ∷ tail) ≡ Some ((px, 0), tail)
+chunk-luma p index px tail a0 a1 a2 b0 b1 b2 alpha l =
+    let vg : off 32 p.1 px.1 < 64 = grind (l) in
+    let rg : luma_rb p.0 px.0 p.1 px.1 < 16 = grind (l) in
+    let bg : luma_rb p.2 px.2 p.1 px.1 < 16 = grind (l) in
+    let dd = luma-digits (off 32 p.1 px.1) (luma_rb p.0 px.0 p.1 px.1) (luma_rb p.2 px.2 p.1 px.1) vg rg bg in
+    let red = luma-side p.0 px.0 p.1 px.1 a0 b0 a1 b1 in
+    let green = luma-green p.1 px.1 a1 b1 in
+    let blue = luma-side p.2 px.2 p.1 px.1 a2 b2 a1 b1 in
+    let f : Pixel → Option ((Pixel × ℕ) × List ℕ) = λ q. Some ((q, 0), tail) in
+    chunk-op p index (luma_first p px ∷ luma_second p px ∷ tail) (luma_second p px ∷ tail) (luma_first p px) refl
+    ∙ op-luma p index (luma_first p px) (luma_second p px ∷ tail) (omega) (omega)
+    ∙ luma-full p (luma_first p px) (luma_second p px) tail
+    ∙ ap f (pix-eq (luma p (luma_first p px) (luma_second p px)) px
+        (first_of (omega (dd.0, dd.1, red), grind (dd.0, dd.1, red)))
+        (first_of (omega (dd.0, green), grind (dd.0, green)))
+        (first_of (omega (dd.0, dd.2, blue), grind (dd.0, dd.2, blue)))
+        (sym alpha))
+
+-- Whatever `put` writes decodes to the pixel, in at most 5 bytes.
+
+abbrev pub PutOk : Pixel → List Pixel → Pixel → Type 0
+PutOk p index px =
+    ((tail : List ℕ) → chunk p index (put p index px ++ tail) ≡ Some ((px, 0), tail)) × (length (put p index px) ≤ 5)
+
+pub put-as : (p : Pixel) (index : List Pixel) (px : Pixel) (L : List ℕ)
+    → put p index px ≡ L
+    → ((tail : List ℕ) → chunk p index (L ++ tail) ≡ Some ((px, 0), tail))
+    → length L ≤ 5
+    → PutOk p index px
+put-as p index px L e d n =
+    ( λ tail. ap (λ (l : List ℕ). chunk p index (l ++ tail)) e ∙ d tail
+    , subst (λ (l : List ℕ). length l ≤ 5) (sym e) n )
+
+pub put-ok : (p : Pixel) (index : List Pixel) (px : Pixel)
+    → p.0 < 256 → p.1 < 256 → p.2 < 256 → px.0 < 256 → px.1 < 256 → px.2 < 256
+    → PutOk p index px
+put-ok p index px a0 a1 a2 b0 b1 b2 =
+    by_bool (same (get_or index (hash px) blank) px)
+      (λ h. put-as p index px [ hash px ] (put-hit p index px h) (λ tail. chunk-hit p index px tail h) (omega))
+      (λ h. by_bool (eqb px.3 p.3)
+        (λ k.
+          let alpha : px.3 ≡ p.3 = grind (k) in
+          by_bool (small_diff p px)
+            (λ d. put-as p index px [ diff_byte p px ] (put-diff p index px h k d)
+                (λ tail. chunk-diff p index px tail a0 a1 a2 b0 b1 b2 alpha d) (omega))
+            (λ d. by_bool (small_luma p px)
+              (λ l. put-as p index px [ luma_first p px, luma_second p px ] (put-luma p index px h k d l)
+                  (λ tail. chunk-luma p index px tail a0 a1 a2 b0 b1 b2 alpha l) (omega))
+              (λ l. put-as p index px [ 254, px.0, px.1, px.2 ] (put-rgb p index px h k d l)
+                  (λ tail. chunk-rgb p index px tail alpha) (omega))))
+        (λ k. put-as p index px [ 255, px.0, px.1, px.2, px.3 ] (put-rgba p index px h k)
+            (λ tail. chunk-rgba p index px tail) (omega)))
+
+pub reaches-put : (N : ℕ) (c out : List ℕ) (left : ℕ) (p px : Pixel) (index : List Pixel)
+    → p.0 < 256 → p.1 < 256 → p.2 < 256 → px.0 < 256 → px.1 < 256 → px.2 < 256
+    → Reaches N c left out p index → 0 < left
+    → Reaches N (c ++ put p index px) (left - 1) (out ++ bytes px) px (set index (hash px) px)
+reaches-put N c out left p px index a0 a1 a2 b0 b1 b2 r pos = λ tail.
+    let ok : PutOk p index px = put-ok p index px a0 a1 a2 b0 b1 b2 in
+    let e : left ≡ suc (left - 1) = omega in
+    let st : step p index 0 (put p index px ++ tail) ≡ Some ((px, set index (hash px) px, 0), tail) =
+        step-chunk p index 0 (put p index px ++ tail) (px, 0) tail (omega) (ok.0 tail) in
+    ap (λ l. pixels N [] start empty_index 0 l) (append_assoc c (put p index px) tail)
+    ∙ r (put p index px ++ tail)
+    ∙ ap (λ n. pixels n out p index 0 (put p index px ++ tail)) e
+    ∙ pixels-step (left - 1) out p index 0 (put p index px ++ tail) ((px, set index (hash px) px, 0), tail) st
+
+-- ---- the encoder's loop invariant
+
+pub progress-start : (img : Image) (out : List ℕ)
+    → valid img ≡ true → out ≡ header img.width img.height img.channels img.colorspace
+    → Progress img out img.pixels 0 0 start empty_index
+progress-start img out ok o =
+    let z : img.width * img.height - (0 - 0) ≡ img.width * img.height = omega in
+    let len : length img.pixels ≡ 4 * (img.width * img.height - 0) = grind (ok) in
+    ( []
+    , []
+    , o ∙ sym (append-nil (header img.width img.height img.channels img.colorspace))
+    , (λ tail. sym (ap (λ n. pixels n [] start empty_index 0 tail) z))
+    , refl
+    , len
+    , omega, omega, omega, omega, omega, omega, omega )
+
+-- The pixel is the previous one: the run grows.
+pub progress-same :
+    (img : Image) (out rest rest2 : List ℕ) (done run : ℕ) (prev px : Pixel) (index : List Pixel)
+    → Progress img out rest done run prev index
+    → rest ≡ bytes px ++ rest2 → same px prev ≡ true → run < 62
+    → Progress img out rest2 (done + 1) (run + 1) prev index
+progress-same img out rest rest2 done run prev px index g re s lt =
+    let pe : px ≡ prev = same-eq px prev s in
+    let re2 : rest ≡ bytes prev ++ rest2 = re ∙ ap (λ q. bytes q ++ rest2) pe in
+    let lr : length rest ≡ suc (suc (suc (suc (length rest2)))) = ap (λ (l : List ℕ). length l) re2 in
+    let ds : done - run ≡ done + 1 - (run + 1) = omega in
+    ( g.0, g.1, g.2
+    , subst (λ (n : ℕ). Reaches (img.width * img.height) g.0 (img.width * img.height - n) g.1 prev index) ds g.3
+    , ap (λ l. g.1 ++ l)
+        (ap (λ l. l ++ rest2) (copies-snoc run prev)
+          ∙ append_assoc (copies run prev) (bytes prev) rest2
+          ∙ ap (λ l. copies run prev ++ l) (sym re2))
+      ∙ g.4
+    , omega (lr, g.5)
+    , omega (lr, g.5, g.6)
+    , omega (g.7)
+    , omega (lt)
+    , omega (g.9)
+    , g.10, g.11, g.12 )
+
+-- The pending run is written.
+pub progress-flush :
+    (img : Image) (out out2 rest : List ℕ) (done run : ℕ) (prev : Pixel) (index index2 : List Pixel)
+    → Progress img out rest done run prev index
+    → out2 ≡ out ++ flushed run → index2 ≡ after_flush index prev run
+    → Progress img out2 rest done 0 prev index2
+progress-flush img out out2 rest done run prev index index2 g o i =
+    let R = reaches-flush (img.width * img.height) g.0 g.1 (img.width * img.height - (done - run)) run prev index g.3
+        (omega (g.6, g.7)) g.8 in
+    let e : img.width * img.height - (done - run) - run ≡ img.width * img.height - (done - 0) = omega (g.6, g.7) in
+    ( g.0 ++ flushed run
+    , g.1 ++ copies run prev
+    , o ∙ ap (λ l. l ++ flushed run) g.2
+        ∙ append_assoc (header img.width img.height img.channels img.colorspace) g.0 (flushed run)
+    , subst
+        (λ (ix : List Pixel).
+          Reaches (img.width * img.height) (g.0 ++ flushed run) (img.width * img.height - (done - 0))
+            (g.1 ++ copies run prev) prev ix)
+        (sym i)
+        (subst
+          (λ (n : ℕ).
+            Reaches (img.width * img.height) (g.0 ++ flushed run) n (g.1 ++ copies run prev) prev
+              (after_flush index prev run))
+          e R)
+    , append_assoc g.1 (copies run prev) rest ∙ g.4
+    , g.5, g.6, omega, omega
+    , omega (length-append g.0 (flushed run), flushed-len run, g.9, g.7)
+    , g.10, g.11, g.12 )
+
+-- A pixel that differs from the previous one, once no run is pending.
+pub progress-put :
+    (img : Image) (out out2 rest rest2 : List ℕ) (done : ℕ) (prev px : Pixel) (index index2 : List Pixel)
+    → Progress img out rest done 0 prev index
+    → rest ≡ bytes px ++ rest2
+    → out2 ≡ out ++ put prev index px
+    → index2 ≡ set index (hash px) px
+    → px.0 < 256 → px.1 < 256 → px.2 < 256
+    → Progress img out2 rest2 (done + 1) 0 px index2
+progress-put img out out2 rest rest2 done prev px index index2 g re o i b0 b1 b2 =
+    let lr : length rest ≡ suc (suc (suc (suc (length rest2)))) = ap (λ (l : List ℕ). length l) re in
+    let R = reaches-put (img.width * img.height) g.0 g.1 (img.width * img.height - (done - 0)) prev px index
+        g.10 g.11 g.12 b0 b1 b2 g.3 (omega (lr, g.5)) in
+    let e : img.width * img.height - (done - 0) - 1 ≡ img.width * img.height - (done + 1 - 0) = omega (lr, g.5) in
+    let ok : PutOk prev index px = put-ok prev index px g.10 g.11 g.12 b0 b1 b2 in
+    ( g.0 ++ put prev index px
+    , g.1 ++ bytes px
+    , o ∙ ap (λ l. l ++ put prev index px) g.2
+        ∙ append_assoc (header img.width img.height img.channels img.colorspace) g.0 (put prev index px)
+    , subst
+        (λ (ix : List Pixel).
+          Reaches (img.width * img.height) (g.0 ++ put prev index px) (img.width * img.height - (done + 1 - 0))
+            (g.1 ++ bytes px) px ix)
+        (sym i)
+        (subst
+          (λ (n : ℕ).
+            Reaches (img.width * img.height) (g.0 ++ put prev index px) n (g.1 ++ bytes px) px
+              (set index (hash px) px))
+          e R)
+    , append_assoc g.1 (bytes px) rest2 ∙ ap (λ l. g.1 ++ l) (sym re) ∙ g.4
+    , omega (lr, g.5)
+    , omega (lr, g.5, g.6)
+    , omega, omega
+    , omega (length-append g.0 (put prev index px), ok.1, g.9)
+    , b0, b1, b2 )
+
+-- ---- the file
+
+pub header-ok : (img : Image) (rest : List ℕ) → valid img ≡ true
+    → header_ok (header img.width img.height img.channels img.colorspace ++ rest) ≡ true
+header-ok img rest ok =
+    let f : fits img.width img.height ≡ true = grind (ok) in
+    let wb = fits-wide img.width img.height f in
+    let we : width (header img.width img.height img.channels img.colorspace ++ rest) ≡ img.width =
+        be32-back img.width (omega (wb.0)) in
+    let he : height (header img.width img.height img.channels img.colorspace ++ rest) ≡ img.height =
+        be32-back img.height (omega (wb.1)) in
+    first_of (grind (ok, we, he), grind_qf (ok, we, he))
+
+pub decodes-file : (img : Image) (c D file : List ℕ) (p : Pixel) (index : List Pixel)
+    → valid img ≡ true
+    → Reaches (img.width * img.height) c 0 D p index
+    → D ≡ img.pixels
+    → file ≡ (header img.width img.height img.channels img.colorspace ++ c) ++ end_marker
+    → decode file ≡ Some img
+decodes-file img c D file p index ok r d fe =
+    let f : fits img.width img.height ≡ true = grind (ok) in
+    let wb = fits-wide img.width img.height f in
+    let we : width file ≡ img.width = ap (λ (l : List ℕ). width l) fe ∙ be32-back img.width (omega (wb.0)) in
+    let he : height file ≡ img.height = ap (λ (l : List ℕ). height l) fe ∙ be32-back img.height (omega (wb.1)) in
+    let hok : header_ok file ≡ true =
+        ap (λ (l : List ℕ). header_ok l) fe ∙ header-ok img (c ++ end_marker) ok in
+    let ch : byte file 12 ≡ img.channels = ap (λ (l : List ℕ). byte l 12) fe in
+    let cs : byte file 13 ≡ img.colorspace = ap (λ (l : List ℕ). byte l 13) fe in
+    let px : pixels 0 D p index 0 end_marker
+          ≡ pixels (img.width * img.height) [] start empty_index 0 (drop 14 file) =
+        sym (r end_marker)
+        ∙ ap (λ (l : List ℕ). pixels (img.width * img.height) [] start empty_index 0 (drop 14 l)) (sym fe) in
+    decode-ok file D end_marker p index 0 img.width img.height 0 (omega) hok (sym we) (sym he) px refl refl
+    ∙ image-eq img (width file) (height file) (byte file 12) (byte file 13) D we he ch cs d
+
+-- After the last pixel, and the last run: the whole file decodes to the image, and its length is in bounds.
+pub progress-end :
+    (img : Image) (out rest : List ℕ) (done : ℕ) (prev : Pixel) (index : List Pixel)
+    → valid img ≡ true
+    → Progress img out rest done 0 prev index
+    → length rest < 4
+    → (decode (out ++ end_marker) ≡ Some img)
+      × (length (out ++ end_marker) ≤ 22 + 5 * (img.width * img.height))
+progress-end img out rest done prev index ok g short =
+    let none_left : img.width * img.height - (done - 0) ≡ 0 = omega (g.5, g.6, short) in
+    let gone : rest ≡ [] = (length-eq-zero_iff rest).0 (omega (g.5, g.6, short)) in
+    let d : g.1 ≡ img.pixels = sym (append-nil g.1) ∙ ap (λ l. g.1 ++ l) (sym gone) ∙ g.4 in
+    let R : Reaches (img.width * img.height) g.0 0 g.1 prev index =
+        subst (λ (n : ℕ). Reaches (img.width * img.height) g.0 n g.1 prev index) none_left g.3 in
+    let fe : out ++ end_marker ≡ (header img.width img.height img.channels img.colorspace ++ g.0) ++ end_marker =
+        ap (λ l. l ++ end_marker) g.2 in
+    let lo : length out ≡ length (header img.width img.height img.channels img.colorspace ++ g.0) =
+        ap (λ (l : List ℕ). length l) g.2 in
+    ( decodes-file img g.0 g.1 (out ++ end_marker) prev index ok R d fe
+    , omega (length-append out end_marker, lo, g.9, g.6) )
+
+-- ---- glue for the goals of `src/encode.rt`
+
+-- What the slice pattern `[r, g, b, a, rest @ ..]` gives, put together.
+pub front4 : (L R : List ℕ) (a b c d : ℕ)
+    → L ≡ a ∷ drop 1 L → drop 1 L ≡ b ∷ drop 2 L → drop 2 L ≡ c ∷ drop 3 L → drop 3 L ≡ d ∷ drop 4 L
+    → drop 4 L ≡ R
+    → L ≡ a ∷ b ∷ c ∷ d ∷ R
+front4 L R a b c d s0 s1 s2 s3 e =
+    s0 ∙ ap (λ (l : List ℕ). a ∷ l)
+      (s1 ∙ ap (λ (l : List ℕ). b ∷ l) (s2 ∙ ap (λ (l : List ℕ). c ∷ l) (s3 ∙ ap (λ (l : List ℕ). d ∷ l) e)))
+
+-- The invariant at equal values.
+pub progress-at :
+    (img : Image) (out out2 rest rest2 : List ℕ) (done done2 run run2 : ℕ) (prev prev2 : Pixel)
+    (index index2 : List Pixel)
+    → Progress img out rest done run prev index
+    → out2 ≡ out → rest2 ≡ rest → done2 ≡ done → run2 ≡ run → prev2 ≡ prev → index2 ≡ index
+    → Progress img out2 rest2 done2 run2 prev2 index2
+progress-at img out out2 rest rest2 done done2 run run2 prev prev2 index index2 g a b c d e f =
+    rw (a, b, c, d, e, f) g
+
+pub some-inj : {A : Type 0} {x y : A} → Some x ≡ Some y → x ≡ y
+some-inj e = first_of (cc (e), grind (e))

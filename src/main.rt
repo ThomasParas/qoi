@@ -6,6 +6,7 @@
 #![targets("x86_64-linux")]
 #![total]
 
+mod encode;
 mod image;
 mod reference;
 
@@ -64,6 +65,50 @@ fn check(name: &str, bytes: &[u8], want: &[u8]) {
     println!("{} {}", if ok { "PASS" } else { "FAIL" }, name);
 }
 
+/// An image from its pixel bytes.
+#[partial]
+#[unconfined]
+fn picture(w: u32, h: u32, channels: u8, pixels: &[u8]) -> Image {
+    let mut v = Vec::new();
+    for &b in pixels {
+        v.push(b);
+    }
+    Image { width: w, height: h, channels, colorspace: 0, pixels: v }
+}
+
+/// Encodes the image and decodes the result with the reference decoder: it must come back unchanged.
+#[partial]
+#[unconfined]
+fn round_trip(name: &str, img: Image) {
+    let ok = match encode::encode(&img) {
+        None => false,
+        Some(bytes) => same(reference::decode(&bytes), &img.pixels),
+    };
+    println!("{} round trip: {}", if ok { "PASS" } else { "FAIL" }, name);
+}
+
+/// Encodes the image and compares the file with `want`, worked out by hand.
+#[partial]
+#[unconfined]
+fn encodes_to(name: &str, img: Image, want: &[u8]) {
+    let ok = match encode::encode(&img) {
+        None => false,
+        Some(bytes) => equal(&bytes, want),
+    };
+    println!("{} bytes: {}", if ok { "PASS" } else { "FAIL" }, name);
+}
+
+/// The encoder must refuse the image.
+#[partial]
+#[unconfined]
+fn refused(name: &str, img: Image) {
+    let ok = match encode::encode(&img) {
+        None => true,
+        Some(_) => false,
+    };
+    println!("{} refused: {}", if ok { "PASS" } else { "FAIL" }, name);
+}
+
 /// Hand-made files that cover each kind of chunk and each way to be malformed. An empty `want` means
 /// the file must be rejected.
 #[partial]
@@ -90,5 +135,25 @@ fn main() {
     check("3 channels", &file(113, 1, 1, 3, 0, &[254, 1, 2, 3]), &[1, 2, 3, 255]);
     check("colorspace 2", &file(113, 1, 1, 4, 2, &[254, 1, 2, 3]), none);
     check("no end marker", &[113, 111, 105, 102, 0, 0, 0, 1, 0, 0, 0, 1, 4, 0, 254, 1, 2, 3], none);
+    encodes_to("one rgb pixel", picture(1, 1, 4, &[10, 20, 30, 255]), &file(113, 1, 1, 4, 0, &[254, 10, 20, 30]));
+    encodes_to("run of 3 start pixels", picture(3, 1, 4, &[0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]), &file(113, 3, 1, 4, 0, &[194]));
+    round_trip("every kind of chunk", picture(8, 2, 4, &[
+        0, 0, 0, 255, 0, 0, 0, 255, 1, 1, 1, 255, 10, 12, 14, 255,
+        200, 50, 7, 255, 200, 50, 7, 128, 1, 1, 1, 255, 0, 0, 0, 255,
+        255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 0, 255,
+        0, 0, 0, 0, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 5,
+    ]));
+    let mut long = Vec::new();
+    for _ in 0..70 {
+        long.push(9);
+        long.push(8);
+        long.push(7);
+        long.push(255);
+    }
+    round_trip("a run longer than 62", picture(70, 1, 4, &long));
+    round_trip("3 channels", picture(2, 1, 3, &[1, 2, 3, 255, 4, 5, 6, 255]));
+    refused("5 channels", picture(1, 1, 5, &[1, 2, 3, 255]));
+    refused("too few pixel bytes", picture(2, 1, 4, &[1, 2, 3, 255]));
+    refused("zero width", picture(0, 1, 4, &[]));
     println!("done");
 }

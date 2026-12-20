@@ -16,7 +16,9 @@ from std.List use Perm, append-nil, append_assoc, map, reverse
 from std.Path use ap, subst, sym, ◌∙◌
 
 mod Spec
+mod Encoding
 -- The goals of each source file
 pub mod Reference
+pub mod Encoder
 
 pub ruleset default_tactic = (with_elements, append-nil, append_assoc)

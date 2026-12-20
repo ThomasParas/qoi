@@ -1,0 +1,115 @@
+-- What the encoder writes. Its contract doesn't depend on these choices: it only claims that the result
+-- decodes, by `specs/Qoi.antt`, to the image it was given. They are here so that its code can be checked
+-- piece by piece.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.qoi.specs.Qoi use Image, Pixel, blank, bytes, empty_index, fits, hash, pixels, start
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, length, ltb, true, ℕ,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or, set
+
+-- ---- the image
+
+-- An image that a QOI file can hold: the sizes that `qoi.h` allows, 3 or 4 channels, colorspace 0 or 1,
+-- and 4 bytes for each pixel.
+abbrev pub valid : Image → Bool
+valid img =
+    fits img.width img.height
+    && (eqb img.channels 3 || eqb img.channels 4)
+    && leb img.colorspace 1
+    && eqb (length img.pixels) (4 * (img.width * img.height))
+
+-- `k` copies of a pixel's bytes.
+abbrev pub copies : ℕ → Pixel → List ℕ
+copies zero p = []
+copies (suc k) p = bytes p ++ copies k p
+
+-- ---- the header and the end
+
+abbrev pub header : (w h c s : ℕ) → List ℕ
+header w h c s =
+    [ 113, 111, 105, 102
+    , w / 16777216, w / 65536 % 256, w / 256 % 256, w % 256
+    , h / 16777216, h / 65536 % 256, h / 256 % 256, h % 256
+    , c, s ]
+
+abbrev pub end_marker : List ℕ
+end_marker = [ 0, 0, 0, 0, 0, 0, 0, 1 ]
+
+-- ---- runs
+
+-- A run of `run` copies of the previous pixel, as one QOI_OP_RUN chunk, or nothing if there is none.
+abbrev pub flushed : ℕ → List ℕ
+flushed run = cond (eqb run 0) [] [ 191 + run ]
+
+-- The decoder puts the run's pixel into the index, so the encoder does too.
+abbrev pub after_flush : List Pixel → Pixel → ℕ → List Pixel
+after_flush index p run = cond (eqb run 0) index (set index (hash p) p)
+
+-- ---- one pixel that differs from the previous one
+
+abbrev pub same : Pixel → Pixel → Bool
+same a b = eqb a.0 b.0 && eqb a.1 b.1 && eqb a.2 b.2 && eqb a.3 b.3
+
+-- The change from `x` to `y`, plus `bias`, mod 256.
+abbrev pub off : ℕ → ℕ → ℕ → ℕ
+off bias x y = (y + 256 + bias - x) % 256
+
+-- For QOI_OP_LUMA: the change of red (or blue) minus the change of green, plus 8, mod 256.
+abbrev pub luma_rb : (x y gx gy : ℕ) → ℕ
+luma_rb x y gx gy = (y + 256 - x + gx + 256 - gy + 8) % 256
+
+abbrev pub small_diff : Pixel → Pixel → Bool
+small_diff p px = ltb (off 2 p.0 px.0) 4 && ltb (off 2 p.1 px.1) 4 && ltb (off 2 p.2 px.2) 4
+
+abbrev pub small_luma : Pixel → Pixel → Bool
+small_luma p px =
+    ltb (off 32 p.1 px.1) 64 && ltb (luma_rb p.0 px.0 p.1 px.1) 16 && ltb (luma_rb p.2 px.2 p.1 px.1) 16
+
+-- The bytes of QOI_OP_DIFF, and of QOI_OP_LUMA.
+abbrev pub diff_byte : Pixel → Pixel → ℕ
+diff_byte p px = 64 + off 2 p.0 px.0 * 16 + off 2 p.1 px.1 * 4 + off 2 p.2 px.2
+
+abbrev pub luma_first : Pixel → Pixel → ℕ
+luma_first p px = 128 + off 32 p.1 px.1
+
+abbrev pub luma_second : Pixel → Pixel → ℕ
+luma_second p px = luma_rb p.0 px.0 p.1 px.1 * 16 + luma_rb p.2 px.2 p.1 px.1
+
+-- The chunk for `px` after `p`, in `qoi.h`'s order of preference: the index if it holds `px`, then a whole
+-- RGBA if the alpha changes, then DIFF, LUMA, and a whole RGB.
+abbrev pub put : Pixel → List Pixel → Pixel → List ℕ
+put p index px =
+    cond (same (get_or index (hash px) blank) px) [ hash px ]
+    (cond (eqb px.3 p.3)
+      (cond (small_diff p px) [ diff_byte p px ]
+      (cond (small_luma p px) [ luma_first p px, luma_second p px ]
+        [ 254, px.0, px.1, px.2 ]))
+      [ 255, px.0, px.1, px.2, px.3 ])
+
+-- ---- the encoder's loop
+
+-- Decoding the chunks `c`, whatever follows them, gets the decoder to `left` more pixels, with `out` written
+-- so far, the previous pixel `p`, the index, and no run pending.
+abbrev pub Reaches : (N : ℕ) (c : List ℕ) (left : ℕ) (out : List ℕ) (p : Pixel) (index : List Pixel) → Type 0
+Reaches N c left out p index =
+    (tail : List ℕ) → pixels N [] start empty_index 0 (c ++ tail) ≡ pixels left out p index 0 tail
+
+-- The encoder's loop invariant. It has written `out`, the header and then the chunks `c`. It has `rest` of
+-- the image's pixels left to read, and has read `done` pixels, the last `run` of which are copies of `prev`
+-- that it hasn't written yet. Decoding `c` gives the pixels `D` before that run, with the encoder's own
+-- `prev` and index: the two agree at every step.
+abbrev pub Progress :
+    (img : Image) (out rest : List ℕ) (done run : ℕ) (prev : Pixel) (index : List Pixel) → Type 0
+Progress img out rest done run prev index =
+    (c : List ℕ) × (D : List ℕ)
+    × (out ≡ header img.width img.height img.channels img.colorspace ++ c)
+    × Reaches (img.width * img.height) c (img.width * img.height - (done - run)) D prev index
+    × (D ++ (copies run prev ++ rest) ≡ img.pixels)
+    × (length rest ≡ 4 * (img.width * img.height - done))
+    × (done ≤ img.width * img.height)
+    × (run ≤ done)
+    × (run ≤ 62)
+    × (length c ≤ 5 * (done - run))
+    × (prev.0 < 256) × (prev.1 < 256) × (prev.2 < 256)
