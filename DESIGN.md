@@ -77,7 +77,6 @@ The order is your choice: B and C are independent, because both are proved again
 ```
 ~/rattle-projects/qoi/
   DESIGN.md  README.md
-  HOW-IT-WORKS.md     plain-language explainer, updated at every milestone
   src/main.rt         crate root: #![total], #![targets], mod lines, and later the CLI
   src/image.rt        Image struct and its model
   src/reference.rt    milestone A
@@ -90,7 +89,6 @@ The order is your choice: B and C are independent, because both are proved again
 
 ## How we'll work
 
-- `HOW-IT-WORKS.md` explains the project for a somewhat technical reader: what QOI and Rattle are, what is proved and what isn't, and step by step how decoding, encoding and the proofs work. Each milestone's commit includes its update.
 
 - I write the code; you run each build:
   `podman exec rattle rattle-run --proved --build-only /work/qoi 2>&1 | tee ~/rattle-out/qoi.log`
